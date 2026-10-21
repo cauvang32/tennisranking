@@ -97,5 +97,12 @@
     "ua-parser-js": "^2.0.10",
     "winston": "^3.19.0",
     "write-excel-file": "^4.1.1"
+  },
+  "allowScripts": {
+    "@firebase/util@1.15.1": true,
+    "bcrypt@6.0.0": true,
+    "esbuild@0.28.2": true,
+    "msgpackr-extract@3.0.4": true,
+    "protobufjs@7.6.6": true
   }
 }

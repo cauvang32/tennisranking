@@ -41,7 +41,9 @@ Copy `.env.example` to `.env`; never commit secrets, credentials, uploaded data,
 Full disaster recovery uses `pg_dump` in **custom format** (`.dump`), run inside the Postgres container via `docker exec` (the host has no `pg_dump`; `POSTGRES_CONTAINER` names the container, default `tennis-postgres`). The dump is self-describing — restoring it into a blank database recreates schema (tables, indexes, triggers, sequences) **and** data, so a brand-new host needs no manual migration.
 
 - `GET /api/backup-file` → streams a fresh `.dump` for download (saved under `BACKUP_ROOT`, default `data/backups/`).
-- `POST /api/restore-file` → upload a `.dump` (multipart, field `file` + `confirmRestore=true`); clears the DB in bulk mode (row triggers silenced), runs `pg_restore --clean --if-exists`, then fires one cache notification.
+- `POST /api/restore-file` → upload a `.dump` (multipart, field `file` + `confirmRestore=true`); the archive is first replayed into a throwaway scratch database, then restored with `pg_restore --clean --if-exists --single-transaction` (one transaction, so a failure rolls back), then one cache notification is fired.
 - `GET /api/backup` / `POST /api/restore` (JSON) are kept as a **read-only preview** for inspecting records; the JSON path no longer restores into a blank host because it must hand-map every column/table.
+
+`pg_dump`/`pg_restore` connect as `DB_RESTORE_USER` when set (provisioned by `migrations/16-db-restore-role.sql`: an owner-level role that is **not** a superuser), otherwise as `DB_USER`. Prefer the reduced role: the restore endpoint replays an **uploaded** archive, and a superuser archive could reach `COPY ... PROGRAM`, `lo_export` and `ALTER SYSTEM`. `--disable-triggers` is not used — it needs superuser rights, and pg_dump restores every `TABLE DATA` entry before creating triggers, so no stats trigger fires mid-restore.
 
 When a new table or column is added, the `.dump`/`.sql` paths pick it up automatically (no per-column code); only the JSON preview would need its export/insert lists updated if you keep using it.

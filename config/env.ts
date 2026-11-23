@@ -191,6 +191,12 @@ const config = {
   // (pg_dump/pg_restore run inside the DB container; no binaries on the host).
   postgresContainer: process.env.POSTGRES_CONTAINER || 'tennis-postgres',
 
+  // Role pg_dump/pg_restore connect as. Empty = fall back to DB_USER. Point it
+  // at an owner-level role that is NOT a superuser so an uploaded backup
+  // archive cannot be replayed with superuser rights (COPY ... PROGRAM,
+  // lo_export, ALTER SYSTEM). Provisioned by migrations/16-db-restore-role.sql.
+  dbRestoreUser: (process.env.DB_RESTORE_USER || '').trim(),
+
   // Database connection pool
   // Default of 10 is reasonable for a single-worker app; increase for PM2 cluster mode.
   // Each PM2 instance creates its own pool, so total connections = instances * dbPoolMax.

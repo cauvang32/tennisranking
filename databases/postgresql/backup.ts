@@ -5,7 +5,35 @@ import { mkdir, chmod } from 'fs/promises'
 import { join } from 'path'
 import config from '../../config/env.js'
 
+// Role used for pg_dump/pg_restore. DB_USER is the schema owner and in this
+// deployment a Postgres superuser, and an uploaded .dump is replayed with that
+// role's rights — superuser reaches COPY ... PROGRAM, lo_export and ALTER
+// SYSTEM, i.e. the container filesystem and the whole cluster. DB_RESTORE_USER
+// points these tools at an owner-level role instead: a member of the owner role
+// can drop and recreate every app object (ownership checks accept role
+// membership) but cannot escalate or escape to the host.
+export const resolveToolRole = (restoreUser: string | undefined, ownerUser: string): string =>
+  String(restoreUser || '').trim() || ownerUser
+
+// pg_restore flags shared by the scratch-database validation and the real
+// restore. --disable-triggers is deliberately absent: it requires superuser
+// rights, and it is not needed — pg_dump orders the TOC so every TABLE DATA
+// entry is restored before the TRIGGER entries are created, so no stats trigger
+// can fire while rows are loaded. Verified against this schema: a scratch
+// restore with these flags reproduces the source row counts and the
+// player_*_stats sums exactly.
+export const pgRestoreArgv = (role: string, database: string): string[] => [
+  'pg_restore', '-U', role, '-d', database,
+  '--no-owner', '--no-privileges', '--clean', '--if-exists', '--single-transaction'
+]
+
 export class BackupMethods extends DatabaseCore {
+  // pg_dump/pg_restore connect as the (optionally reduced) tool role; the
+  // scratch-database CREATE/DROP below stays on the owner account because it
+  // needs CREATEDB.
+  _toolRole(): string {
+    return resolveToolRole(config.dbRestoreUser, this.config.user)
+  }
   // ── Database file backup/restore (pg_dump / pg_restore) ─────────────────
   // pg_dump and pg_restore live in the Postgres container, not on the host, so
   // we shell out via 'docker exec' (no --privileged, no docker-socket mount —
@@ -49,7 +77,7 @@ export class BackupMethods extends DatabaseCore {
       // instead of inheriting the process umask (0644).
       const out = createWriteStream(filePath, { mode: 0o600 })
       out.on('error', err => rejectPromise(new Error('Failed to write dump file: ' + err.message)))
-      this._runDockerDbTool(['pg_dump', '-U', this.config.user, '-d', this.config.database, '-Fc'], chunk => {
+      this._runDockerDbTool(['pg_dump', '-U', this._toolRole(), '-d', this.config.database, '-Fc'], chunk => {
         out.write(chunk)
       }).then(() => out.end(err => err ? rejectPromise(err) : resolvePromise())).catch(rejectPromise)
     })
@@ -96,7 +124,7 @@ export class BackupMethods extends DatabaseCore {
       if (created.code !== 0) return 'could not create scratch test database: ' + created.stderr.slice(0, 300)
 
       const restoreResult = await new Promise<number>(resolvePromise => {
-        const child = spawn('docker', ['exec', '-i', config.postgresContainer, 'pg_restore', '-U', this.config.user, '-d', scratch, '--no-owner', '--no-privileges', '--clean', '--if-exists', '--disable-triggers', '--single-transaction'], {
+        const child = spawn('docker', ['exec', '-i', config.postgresContainer, ...pgRestoreArgv(this._toolRole(), scratch)], {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
           shell: false
@@ -129,15 +157,17 @@ export class BackupMethods extends DatabaseCore {
   // self-describing, so the restore REPLACES every table: pg_restore --clean
   // drops each object before recreating it, and the whole thing runs in a
   // SINGLE transaction — on any failure it rolls back and the pre-restore
-  // data stays intact (no "cleared but half-restored" state). --disable-triggers
-  // stops the stats triggers on 'matches' from firing mid-restore and corrupting
-  // the stats tables the archive also carries (allowed: the app role is
-  // superuser and owns all tables). pg_restore reads the archive from STDIN
-  // (no filename given) — the host dump file is piped through 'docker exec -i'.
+  // data stays intact (no "cleared but half-restored" state). pg_restore reads
+  // the archive from STDIN (no filename given) — the host dump file is piped
+  // through 'docker exec -i'.
+  // Because the archive is uploaded, it is replayed as an untrusted artifact:
+  // see pgRestoreArgv/resolveToolRole for why it runs as a non-superuser role
+  // and why --disable-triggers is not used. The cache triggers are silenced
+  // separately by the caller's bulk-mode flag (db.notifyBulkTx()).
   // The handler must call testDumpArchive() first and refuse to proceed on failure.
   async restoreDatabase(filePath: string): Promise<string | null> {
     return new Promise<string | null>((resolvePromise, rejectPromise) => {
-      const child = spawn('docker', ['exec', '-i', config.postgresContainer, 'pg_restore', '-U', this.config.user, '-d', this.config.database, '--no-owner', '--no-privileges', '--clean', '--if-exists', '--disable-triggers', '--single-transaction'], {
+      const child = spawn('docker', ['exec', '-i', config.postgresContainer, ...pgRestoreArgv(this._toolRole(), this.config.database)], {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         shell: false

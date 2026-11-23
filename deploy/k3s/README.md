@@ -1,5 +1,11 @@
 # K3s deployment guide: single-node learning to production HA
 
+> **Deprecated.** This deployment path is no longer maintained. `Dockerfile.k3s`
+> is frozen on its pinned base image and does not receive the runtime upgrades
+> applied to the Compose/PM2 stack. The guide is kept for reference only; the
+> supported production paths are PM2 on the host plus `docker compose` for
+> PostgreSQL, Redis, and the FCM worker.
+
 This is an **opt-in deployment path** for the tennis-ranking application. It
 does not replace or remove the existing PM2, Docker Compose, or normal GitLab
 jobs. It supports a one-node learning deployment first and an explicit later

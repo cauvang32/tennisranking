@@ -1,5 +1,11 @@
 # syntax=docker/dockerfile:1.7
 
+# DEPRECATED: the K3s deployment path is no longer maintained. This image is
+# deliberately frozen on its pinned base image and is excluded from routine
+# runtime upgrades (the Compose/PM2 worker image moves to Node 24 LTS).
+# It still builds, but K3s manifests and scripts/k3s/* are not exercised by CI
+# review; use PM2 + docker compose for production.
+
 # Shared immutable image for the K3s API, FCM worker, and migration Job.
 # The existing Dockerfile remains the minimal worker image used by Compose.
 FROM node:22-alpine@sha256:16e22a550f3863206a3f701448c45f7912c6896a62de43add43bb9c86130c3e2 AS build

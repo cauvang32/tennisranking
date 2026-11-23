@@ -47,6 +47,7 @@ import RedisCache from './lib/redis-cache.js'
 import TennisDatabase from './databases/postgresql/index.js'
 import { createPushSender } from './lib/push-sender.js'
 import { redactUrlCredentials } from './lib/security-helpers.js'
+import { createCorsPolicy } from './lib/cors-policy.js'
 import { logAccess } from './access-logger.js'
 import { uploadRoot } from './lib/upload-storage.js'
 
@@ -290,43 +291,20 @@ const allowDevOrigins = (() => {
   return isDevelopment
 })()
 // The cors package's origin callback receives only (origin, callback) — no
-// request — so capture the current request's Host in a preceding middleware
-// to detect same-origin requests (the compiled server serving its own SPA on
-// the same host:port must never be blocked, in any mode).
-let corsRequestHost: string | null = null
-app.use((req, _res, next) => {
-  corsRequestHost = req.headers.host ?? null
-  next()
+// request — so the request Host is captured in a preceding middleware to
+// detect same-origin requests (the compiled server serving its own SPA on the
+// same host:port must never be blocked, in any mode). createCorsPolicy only
+// trusts a Host that matches a host this deployment is reachable on.
+const corsPolicy = createCorsPolicy({
+  allowedOrigins: config.allowedOrigins,
+  publicDomain: config.publicDomain,
+  allowDevOrigins,
+  isProduction: config.isProduction,
+  debug: isDevelopment
 })
+app.use(corsPolicy.captureRequestHost)
 const corsOptions = {
-  origin: function (origin, callback) {
-    if (isDevelopment) console.log('CORS Origin:', origin)
-    if (!origin) return callback(null, true)
-    // Same-origin request (browsers enforce the same-origin policy already;
-    // CORS headers are ignored on same-origin responses) — always allow.
-    if (corsRequestHost && origin.replace(/^https?:\/\//, '').toLowerCase() === corsRequestHost.toLowerCase()) {
-      return callback(null, true)
-    }
-    const allowedOrigins = [...config.allowedOrigins]
-    if (config.publicDomain) {
-      const protocol = config.isProduction ? 'https' : 'http'
-      allowedOrigins.push(`${protocol}://${config.publicDomain}`)
-      if (!config.publicDomain.includes('www.')) {
-        allowedOrigins.push(`${protocol}://www.${config.publicDomain}`)
-      }
-    }
-    if (allowDevOrigins) {
-      allowedOrigins.push('http://localhost:3001', 'http://127.0.0.1:3001', 'http://localhost:5173', 'http://127.0.0.1:5173')
-    }
-    const localNetworkRegex = /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):\d+$/
-    if (allowedOrigins.includes(origin) || (allowDevOrigins && localNetworkRegex.test(origin))) {
-      callback(null, true)
-    } else {
-      console.warn(`⚠️ CORS request blocked from origin: ${origin}`)
-      // Deny CORS — browser will block the response; no crash on the server side
-      callback(null, false)
-    }
-  },
+  origin: corsPolicy.resolveOrigin,
   credentials: true,
   optionsSuccessStatus: 200
 }

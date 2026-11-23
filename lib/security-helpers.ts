@@ -92,10 +92,15 @@ export const createSecurityHelpers = ({
     return crypto.createHmac('sha256', csrfSecret).update(sessionId).digest('base64')
   }
 
+  // Identity must resolve exactly like middleware/csrf.ts does: the global CSRF
+  // middleware verifies against its own derivation, so any divergence here hands
+  // out a token the middleware then rejects. Env-based accounts (admin/editor)
+  // carry id: null, and falling back to 'anonymous' for them gave the two most
+  // privileged accounts the same secret as any anonymous visitor.
   const deriveCSRFSecretFromUser = (user) => {
-    const userId = user?.id ?? 'anonymous'
+    const identity = user?.id ?? user?.username ?? 'anonymous'
     return crypto.createHmac('sha256', csrfSecret)
-      .update(userId.toString())
+      .update(identity.toString())
       .digest('base64')
   }
 

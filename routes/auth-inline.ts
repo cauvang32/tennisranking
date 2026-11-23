@@ -10,6 +10,7 @@ import crypto from 'crypto'
 import config from '../config/env.js'
 import { asyncHandler } from '../utils/async-handler.js'
 import { verifyToken } from '../lib/jwt-encryption.js'
+import { timingSafeCompare } from '../lib/security-helpers.js'
 
 export const createInlineAuthRouter = ({
   db,
@@ -63,15 +64,20 @@ export const createInlineAuthRouter = ({
       try {
         const { username, password } = req.body
 
-        // R1: Validate either the login bootstrap cookie or the anonymous CSRF token.
-        // The token fallback covers browsers/proxies that do not persist the cookie as expected.
+        // R1: Validate the login bootstrap pair (cookie + echoed body value).
+        // An earlier fallback accepted a CSRF token derived from the anonymous
+        // identity, which defeated the check entirely: that secret is
+        // HMAC(CSRF_SECRET, 'anonymous') — identical for every unauthenticated
+        // visitor and handed out by the public GET/POST /api/csrf-token, so one
+        // request from an attacker produced a token that was valid for any
+        // browser. That made cross-site forced login (login CSRF / session
+        // fixation) possible despite this guard. Clients that cannot store the
+        // cookie can still read the value from the GET response body and echo
+        // it back, which is exactly what the SPA does.
         const loginCsrfCookie = req.cookies?.loginCsrf
         const loginCsrfBody = req.body._loginCsrf
-        const anonymousCsrfToken = req.get('X-CSRF-Token') || req.body._csrf
-        const anonymousCsrfSecret = deriveCSRFSecretFromUser({ id: 'anonymous' })
-        const hasValidAnonymousCsrf = anonymousCsrfToken && verifyReusableToken(anonymousCsrfSecret, anonymousCsrfToken)
 
-        if ((!loginCsrfCookie || !loginCsrfBody || loginCsrfBody !== loginCsrfCookie) && !hasValidAnonymousCsrf) {
+        if (!loginCsrfCookie || !loginCsrfBody || !timingSafeCompare(loginCsrfBody, loginCsrfCookie)) {
           return res.status(403).json({ error: 'Invalid login CSRF token' })
         }
         // Clear the one-time cookie after successful validation

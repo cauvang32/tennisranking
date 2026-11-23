@@ -35,6 +35,25 @@ export const timingSafeCompare = (a, b) => {
   return crypto.timingSafeEqual(bufA, bufB)
 }
 
+/**
+ * Strip credentials from a connection URL before logging it.
+ * REDIS_URL/DATABASE_URL may embed a password (e.g. redis://:pw@host), and
+ * startup logs land in PM2/journald/CI output where that password must not sit.
+ * @param {string} url - Connection URL to sanitize
+ * @returns {string} The URL with any password replaced by a placeholder
+ */
+export const redactUrlCredentials = (url) => {
+  const value = String(url ?? '')
+  try {
+    const parsed = new URL(value)
+    if (parsed.password) parsed.password = 'redacted'
+    return parsed.toString()
+  } catch {
+    // Unparseable (custom scheme or malformed) — still drop a "user:pass@" prefix.
+    return value.replace(/\/\/[^/@]*@/, '//')
+  }
+}
+
 export const createSecurityHelpers = ({
   jwtSecret,
   csrfSecret,

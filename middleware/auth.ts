@@ -112,8 +112,10 @@ export const buildAuthMiddleware = ({
       try {
         const user = verifyToken(token)
 
-        // Reject refresh tokens used as access tokens (same as authenticateToken)
-        if (user.type && user.type !== 'access') {
+        // Reject refresh tokens used as access tokens (same as authenticateToken).
+        // A token with no type claim is rejected too: only an explicit access
+        // token may establish an authenticated session or derive a CSRF secret.
+        if (!user || user.type !== 'access') {
           req.isAuthenticated = false
           req.csrfSecret = deriveCSRFSecretFromUser(req.user || { id: 'anonymous' })
           return next()

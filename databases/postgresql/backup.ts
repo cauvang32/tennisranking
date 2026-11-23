@@ -1,7 +1,7 @@
 import { DatabaseCore } from './core.js'
 import { spawn } from 'node:child_process'
 import { createWriteStream, createReadStream } from 'fs'
-import { mkdir } from 'fs/promises'
+import { mkdir, chmod } from 'fs/promises'
 import { join } from 'path'
 import config from '../../config/env.js'
 
@@ -45,12 +45,16 @@ export class BackupMethods extends DatabaseCore {
   async dumpDatabase(filePath: string): Promise<void> {
     await mkdir(join(filePath, '..'), { recursive: true })
     await new Promise<void>((resolvePromise, rejectPromise) => {
-      const out = createWriteStream(filePath)
+      // Full-table dump including password hashes: restrict to the app user
+      // instead of inheriting the process umask (0644).
+      const out = createWriteStream(filePath, { mode: 0o600 })
       out.on('error', err => rejectPromise(new Error('Failed to write dump file: ' + err.message)))
       this._runDockerDbTool(['pg_dump', '-U', this.config.user, '-d', this.config.database, '-Fc'], chunk => {
         out.write(chunk)
       }).then(() => out.end(err => err ? rejectPromise(err) : resolvePromise())).catch(rejectPromise)
     })
+    // createWriteStream ignores `mode` when the file already exists.
+    await chmod(filePath, 0o600)
   }
 
 

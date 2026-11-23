@@ -1,4 +1,4 @@
-import rateLimit from 'express-rate-limit'
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit'
 import { RedisStore } from 'rate-limit-redis'
 import IORedisModule from 'ioredis'
 import os from 'os'
@@ -105,6 +105,19 @@ const getRateLimitDynamicMultiplier = () => {
   return Math.max(d.minScale, Math.min(1, multiplier))
 }
 
+// ── Rate limit key ─────────────────────────────────────────────────────────
+// IPv6 addresses must be bucketed by prefix: a residential connection is handed
+// a whole delegated prefix and rotates addresses within it, so keying on the raw
+// address lets one client bypass every per-IP limiter. ipKeyGenerator collapses
+// IPv6 to its /56 network (and unwraps IPv4-mapped ::ffff: addresses); it passes
+// non-IP values such as 'unknown' through untouched.
+export const clientIPBucket = (req) => ipKeyGenerator(getRealClientIP(req))
+
+export const buildRateLimitKey = (req, userAwareKey) =>
+  userAwareKey && req.user?.id
+    ? `user:${req.user.id}`
+    : `ip:${clientIPBucket(req)}`
+
 // ── Limiter factory ─────────────────────────────────────────────────────────
 
 const createProxyAwareRateLimiter = ({ storePrefix, essential = false, userAwareKey = false, ...options }) => {
@@ -139,9 +152,7 @@ const createProxyAwareRateLimiter = ({ storePrefix, essential = false, userAware
     // Route middleware that runs after checkAuth can use a stable account key.
     // This prevents a busy household, office, or reverse proxy from making
     // authenticated users share one small IP-based allowance.
-    keyGenerator: (req) => userAwareKey && req.user?.id
-      ? `user:${req.user.id}`
-      : `ip:${getRealClientIP(req)}`,
+    keyGenerator: (req) => buildRateLimitKey(req, userAwareKey),
     skip: (req) =>
       req.path === '/api/health' ||
       req.path === '/health' ||

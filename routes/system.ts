@@ -2,6 +2,7 @@ import { Router } from 'express'
 import config from '../config/env.js'
 import { deriveCSRFSecretFromUser, createReusableToken } from '../middleware/csrf.js'
 import { getRealClientIP } from '../access-logger.js'
+import { clientIPBucket } from '../middleware/rate-limiter.js'
 
 /**
  * System routes: SSE, CSRF tokens, data version, init endpoint, debug config, CSP report.
@@ -132,7 +133,10 @@ export const createSystemRouter = ({
   sseCleanupInterval.unref?.()
 
   router.get('/api/events', (req, res) => {
-    const clientIP = getRealClientIP(req)
+    // Bucket by IPv6 prefix rather than the raw address: a single delegated
+    // prefix could otherwise open MAX_SSE_PER_IP sockets per address and
+    // exhaust the global MAX_SSE_CLIENTS pool for everyone else.
+    const clientIP = clientIPBucket(req)
     let ipConns = ipConnections.get(clientIP)
     if (!ipConns) {
       ipConns = new Set()

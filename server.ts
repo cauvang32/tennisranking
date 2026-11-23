@@ -46,6 +46,7 @@ import { createTimeoutMiddleware } from './utils/async-handler.js'
 import RedisCache from './lib/redis-cache.js'
 import TennisDatabase from './databases/postgresql/index.js'
 import { createPushSender } from './lib/push-sender.js'
+import { redactUrlCredentials } from './lib/security-helpers.js'
 import { logAccess } from './access-logger.js'
 import { uploadRoot } from './lib/upload-storage.js'
 
@@ -382,20 +383,20 @@ if (!isDevelopment) {
   }))
   console.log(`📁 Static files served from: ${SUBPATH}`)
 
-  // Serve uploaded images with long cache headers + auth gate (S3).
+  // Serve uploaded images with long cache headers + admin gate (S3).
   // SECURITY (S3): Upload directory was publicly accessible — any uploaded
   // file reachable via direct URL. Combined with S1 (SVG XSS), this allowed
   // anonymous attackers to execute scripts in the app's domain context.
-  // Now requires authentication (checkAuth) before serving.
-  app.use('/uploads', (req, res, next) => {
-    if (req.isAuthenticated) return next()
-    // Not authenticated — reject with 401 (not 403, per OWASP guidance)
-    res.status(401).json({ error: 'Authentication required to access uploads' })
-  })
+  // The previous gate checked req.isAuthenticated, which no earlier middleware
+  // had populated for this path, so it was dead code. Uploads are admin-only
+  // content, so they now go through the same middleware as the /api image
+  // routes: authenticateToken + requireAdmin.
+  app.use('/uploads', authenticateToken, requireAdmin)
   app.use('/uploads', allowRasterUpload)
   app.use('/uploads', express.static(uploadRoot, {
     maxAge: '365d',
     setHeaders: (res, filePath) => {
+      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
       // SECURITY: Block SVG execution even if file exists (defense-in-depth).
       // An SVG uploaded before this fix was applied could still be on disk.
       if (filePath.toLowerCase().endsWith('.svg')) {
@@ -405,14 +406,17 @@ if (!isDevelopment) {
       }
     }
   }))
-  console.log('📁 Upload directory served at /uploads (auth-gated)')
+  console.log('📁 Upload directory served at /uploads (admin-gated)')
 } else {
   console.log('🚧 Development mode: Static files handled by Vite')
-  // Serve uploads in dev too (auth-gated in production, open in dev)
+  // Serve uploads in dev through the same admin gate as production — a gate
+  // that only exists in one environment is the one that gets bypassed.
+  app.use('/uploads', authenticateToken, requireAdmin)
   app.use('/uploads', allowRasterUpload)
   app.use('/uploads', express.static(uploadRoot, {
     maxAge: '0',
     setHeaders: (res, filePath) => {
+      res.setHeader('Cache-Control', 'private, no-cache')
       // SECURITY (S3): Block SVG execution even in dev (defense-in-depth)
       if (filePath.toLowerCase().endsWith('.svg')) {
         res.setHeader('Content-Type', 'text/plain')
@@ -631,7 +635,7 @@ app.use((err, _req, res, _next) => {
 const server = app.listen(PORT, () => {
   console.log(`🎾 Tennis Ranking System Server running on http://localhost:${PORT}`)
   console.log(`🗄️ Using PostgreSQL database for data storage`)
-  console.log(`🔌 Redis URL configured: ${config.redisUrl}`)
+  console.log(`🔌 Redis URL configured: ${redactUrlCredentials(config.redisUrl)}`)
   if (process.send) process.send('ready') // PM2 wait_ready
 })
 

@@ -66,7 +66,6 @@ const safeImageContentType = value =>
 
 export const createImageRouter = ({
   db,
-  checkAuth,
   authenticateToken,
   requireAdmin,
   conditionalRateLimit,
@@ -79,7 +78,9 @@ export const createImageRouter = ({
   const router = Router()
 
   // ── GET /api/images — List all active site images ──
-  router.get('/', checkAuth, asyncHandler(async (req, res) => {
+  // Site images are admin-managed content: reads are gated like the write
+  // routes so anonymous visitors cannot enumerate or download uploads.
+  router.get('/', authenticateToken, requireAdmin, asyncHandler(async (req, res) => {
     const cacheKey = 'site-images'
     const { data: images, hit: cacheHit } = await rankingsCache.getOrSet(
       cacheKey,
@@ -90,7 +91,7 @@ export const createImageRouter = ({
   }))
 
   // ── GET /api/images/:key — Get single image metadata ──
-  router.get('/:key', checkAuth, [
+  router.get('/:key', authenticateToken, requireAdmin, [
     param('key').isIn(IMAGE_KEYS).withMessage('Invalid image key')
   ], handleValidationErrors, asyncHandler(async (req, res) => {
     const { key } = req.params
@@ -103,7 +104,7 @@ export const createImageRouter = ({
   }))
 
   // ── GET /api/images/:key/file — Serve the actual image file ──
-  router.get('/:key/file', checkAuth, [
+  router.get('/:key/file', authenticateToken, requireAdmin, [
     param('key').isIn(IMAGE_KEYS).withMessage('Invalid image key')
   ], handleValidationErrors, asyncHandler(async (req, res) => {
     const { key } = req.params
@@ -130,7 +131,7 @@ export const createImageRouter = ({
     }
     res.set({
       'Content-Type': safeImageContentType(image.content_type),
-      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Cache-Control': 'private, max-age=31536000, immutable',
       'X-Content-Type-Options': 'nosniff'
     })
     res.sendFile(filePath)
@@ -300,7 +301,8 @@ export const createImageRouter = ({
   // ── GET /api/images/season/:seasonId/conclusion/file — Serve season conclusion image ──
   router.get(
     '/season/:seasonId/conclusion/file',
-    checkAuth,
+    authenticateToken,
+    requireAdmin,
     [param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -320,7 +322,7 @@ export const createImageRouter = ({
 
       res.set({
         'Content-Type': safeImageContentType(season.conclusion_image_content_type),
-        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Cache-Control': 'private, max-age=31536000, immutable',
         'X-Content-Type-Options': 'nosniff'
       })
       res.sendFile(filePath)

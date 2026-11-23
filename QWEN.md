@@ -9,7 +9,7 @@ Frontend uses Vietnamese UI labels; all code and comments are in English.
 ## Tech Stack
 
 - **Frontend:** React 19 + TypeScript, Vite 8 SPA (`src/main.tsx` → `src/app/App.tsx`, features in `src/features/<feature>/`)
-- **Backend:** Express 5, Node 22, TypeScript (ESM, NodeNext), compiled to `build/`
+- **Backend:** Express 5, Node 22+ (worker image pins Node 24 LTS), TypeScript (ESM, NodeNext), compiled to `build/`
 - **Database:** PostgreSQL 15+ via `pg` + `pg-cursor`
 - **Cache/Queue:** Redis via `ioredis`, BullMQ for FCM jobs
 - **Security:** JWT (HS256) encrypted with AES-256-GCM in httpOnly cookies, HMAC-derived CSRF, bcrypt 14 rounds, Helmet, rate limiting
@@ -78,6 +78,7 @@ await rankingsCache.invalidateOnSeasonChange()
 - **Cookies** — always clear via `clearCookieAllPaths(res, name)`, never `res.clearCookie`
 - **Subpath** — production default is `/tennis/`. Set `BASE_PATH` (or `SUBPATH`) env var; Vite config and server both honor it
 - **Two auth tiers:** `admin` (full CRUD), `editor` (match edits only)
+- **Uploads are admin-only, reads included** — every site/season/cup image route uses `authenticateToken, requireAdmin`, and image responses are `Cache-Control: private` so shared caches cannot hold them. The `/uploads` static mount is gated with the same middleware
 
 ## Frontend Cache Coherence
 

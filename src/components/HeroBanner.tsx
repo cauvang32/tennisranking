@@ -12,14 +12,21 @@ const heroFileUrl = (image: SiteImage) =>
 
 /**
  * Full-width cover image ("Ảnh bìa") shown at the very top of the page, above
- * the sticky header. Only renders when an admin has uploaded and activated a
- * hero banner — otherwise the page is unchanged (hardcoded emoji header).
+ * the sticky header. Uploads are admin-only content, so the banner is only
+ * fetched and shown to signed-in admins — everyone else keeps the hardcoded
+ * emoji header.
  */
 export function HeroBanner() {
-  const { revision } = useApp()
+  const { revision, isAdmin } = useApp()
   const [hero, setHero] = useState<SiteImage | null>(null)
 
   useEffect(() => {
+    // Image reads are admin-only server-side; skip the call for everyone else
+    // so a page load does not spend a 401 + token-refresh round trip.
+    if (!isAdmin) {
+      setHero(null)
+      return
+    }
     let cancelled = false
     api.images()
       .then(rows => {
@@ -29,7 +36,7 @@ export function HeroBanner() {
       })
       .catch(() => { if (!cancelled) setHero(null) })
     return () => { cancelled = true }
-  }, [revision])
+  }, [revision, isAdmin])
 
   if (!hero) return null
 

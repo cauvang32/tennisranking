@@ -213,9 +213,11 @@ export function createNotificationQueue({ db, messaging, runWorkers = true }) {
    */
   async function getMetrics() {
     try {
+      // BullMQ v6 removed the 'paused' job state — jobs in a paused queue are
+      // counted as waiting, so the paused flag comes from isPaused() below.
       const [dispatchCounts, senderCounts] = await Promise.all([
-        dispatcherQueue.getJobCounts('wait', 'active', 'completed', 'failed', 'paused'),
-        senderQueue.getJobCounts('wait', 'active', 'completed', 'failed', 'paused')
+        dispatcherQueue.getJobCounts('wait', 'active', 'completed', 'failed'),
+        senderQueue.getJobCounts('wait', 'active', 'completed', 'failed')
       ])
       
       // We check if the queues are currently paused

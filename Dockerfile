@@ -7,7 +7,7 @@
 # Does NOT need: dist/, the HTTP server runtime, ecosystem.config.cjs, public/,
 #               middleware/, routes/, utils/, migrations/, data/
 
-FROM node:22.23.4-alpine AS build
+FROM node:24.22.3-alpine AS build
 
 WORKDIR /app
 COPY package*.json tsconfig*.json ./
@@ -24,7 +24,7 @@ COPY types/ ./types/
 COPY utils/ ./utils/
 RUN npm run build:server
 
-FROM node:22.23.4-alpine
+FROM node:24.22.3-alpine
 
 # dumb-init for proper PID 1 signal handling in containers
 # curl for Docker HEALTHCHECK probes

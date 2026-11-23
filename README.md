@@ -134,7 +134,7 @@ npm run deploy:subdomain   # BASE_PATH=/
 ├── build/                   # Compiled server/worker output (generated)
 ├── dist/                    # Production browser assets (generated)
 ├── docker-compose.yml       # PostgreSQL + Redis + FCM worker
-├── Dockerfile               # Node 22 Alpine (FCM worker image)
+├── Dockerfile               # Node 24 LTS Alpine (FCM worker image)
 ├── ecosystem.config.cjs     # PM2 cluster configuration (2 workers)
 ├── vite.config.ts           # Vite 8 + React config (subpath deployment)
 └── package.json

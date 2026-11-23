@@ -57,7 +57,7 @@ services:
 
   # ── PostgreSQL Database ─────────────────────────────────────────────────────
   postgres:
-    image: postgres:15-alpine@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f
+    image: postgres:15-alpine@sha256:23799e521dee9265a8b388ecf3bc0f1eaa34b95be67f5a76af4f8f6adb44c720
     container_name: tennis-postgres
     ports:
       - "127.0.0.1:5432:5432"
@@ -79,7 +79,7 @@ services:
 
   # ── Redis Cache ─────────────────────────────────────────────────────────────
   redis:
-    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: tennis-redis
     ports:
       - "127.0.0.1:6380:6379"
@@ -95,7 +95,7 @@ services:
 
   # Persistent BullMQ storage is isolated from disposable cache/rate-limit data.
   redis-queue:
-    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: tennis-redis-queue
     ports:
       - "127.0.0.1:6381:6379"

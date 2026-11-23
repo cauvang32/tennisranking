@@ -32,7 +32,9 @@ variables:
 # DEFAULT - DOCKER RUNNER
 # =========================
 default:
-  image: node:22-slim@sha256:6c74791e557ce11fc957704f6d4fe134a7bc8d6f5ca4403205b2966bd488f6b3
+  # Keep in lockstep with the Dockerfile runtime (node:24.22.3-alpine) so CI
+  # exercises the same Node major/minor that ships to production.
+  image: node:24.22.3-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
   tags:
     - docker
   before_script:
@@ -142,7 +144,9 @@ tests:
 
 snyk:
   stage: security
-  image: node:22-slim@sha256:6c74791e557ce11fc957704f6d4fe134a7bc8d6f5ca4403205b2966bd488f6b3
+  # Keep in lockstep with the Dockerfile runtime (node:24.22.3-alpine) so CI
+  # exercises the same Node major/minor that ships to production.
+  image: node:24.22.3-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
   needs: [setup-dependencies]
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

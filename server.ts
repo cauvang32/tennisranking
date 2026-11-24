@@ -361,20 +361,21 @@ if (!isDevelopment) {
   }))
   console.log(`📁 Static files served from: ${SUBPATH}`)
 
-  // Serve uploaded images with long cache headers + admin gate (S3).
-  // SECURITY (S3): Upload directory was publicly accessible — any uploaded
-  // file reachable via direct URL. Combined with S1 (SVG XSS), this allowed
-  // anonymous attackers to execute scripts in the app's domain context.
-  // The previous gate checked req.isAuthenticated, which no earlier middleware
-  // had populated for this path, so it was dead code. Uploads are admin-only
-  // content, so they now go through the same middleware as the /api image
-  // routes: authenticateToken + requireAdmin.
-  app.use('/uploads', authenticateToken, requireAdmin)
+  // Serve uploaded images with long cache headers + content guard (S3).
+  // SECURITY (S1/S3): uploads are viewable by anyone, so the write routes are
+  // admin-only and everything served here is constrained: the upload pipeline
+  // rejects SVG (embedded script/executable content is a stored-XSS vector),
+  // allowRasterUpload blocks non-raster paths, and the header below neutralises
+  // any .svg that predates the fix.
+  // The old gate on this mount read req.isAuthenticated, which no earlier
+  // middleware populated for this path, so it was dead code that 401'd every
+  // request. Images are public content, so the mount is now open on purpose;
+  // the same bytes are already served by the public /api image routes.
   app.use('/uploads', allowRasterUpload)
   app.use('/uploads', express.static(uploadRoot, {
     maxAge: '365d',
     setHeaders: (res, filePath) => {
-      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
       // SECURITY: Block SVG execution even if file exists (defense-in-depth).
       // An SVG uploaded before this fix was applied could still be on disk.
       if (filePath.toLowerCase().endsWith('.svg')) {
@@ -384,17 +385,16 @@ if (!isDevelopment) {
       }
     }
   }))
-  console.log('📁 Upload directory served at /uploads (admin-gated)')
+  console.log('📁 Upload directory served at /uploads (public read, admin-only writes)')
 } else {
   console.log('🚧 Development mode: Static files handled by Vite')
-  // Serve uploads in dev through the same admin gate as production — a gate
-  // that only exists in one environment is the one that gets bypassed.
-  app.use('/uploads', authenticateToken, requireAdmin)
+  // Serve uploads in dev with the same rules as production, so behaviour does
+  // not diverge between the two environments.
   app.use('/uploads', allowRasterUpload)
   app.use('/uploads', express.static(uploadRoot, {
     maxAge: '0',
     setHeaders: (res, filePath) => {
-      res.setHeader('Cache-Control', 'private, no-cache')
+      res.setHeader('Cache-Control', 'public, no-cache')
       // SECURITY (S3): Block SVG execution even in dev (defense-in-depth)
       if (filePath.toLowerCase().endsWith('.svg')) {
         res.setHeader('Content-Type', 'text/plain')

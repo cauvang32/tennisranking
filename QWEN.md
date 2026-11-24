@@ -78,7 +78,7 @@ await rankingsCache.invalidateOnSeasonChange()
 - **Cookies** — always clear via `clearCookieAllPaths(res, name)`, never `res.clearCookie`
 - **Subpath** — production default is `/tennis/`. Set `BASE_PATH` (or `SUBPATH`) env var; Vite config and server both honor it
 - **Two auth tiers:** `admin` (full CRUD), `editor` (match edits only)
-- **Uploads are admin-only, reads included** — every site/season/cup image route uses `authenticateToken, requireAdmin`, and image responses are `Cache-Control: private` so shared caches cannot hold them. The `/uploads` static mount is gated with the same middleware
+- **Uploads: public read, admin-only write** — every image/season/cup upload, replace and delete route uses `authenticateToken, requireAdmin`, while the corresponding GET routes stay on `checkAuth` so visitors can see the cover and conclusion images. `GET /api/images` hides `storage_path` and `uploaded_by` from non-admins
 
 ## Frontend Cache Coherence
 

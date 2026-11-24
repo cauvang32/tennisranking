@@ -667,11 +667,10 @@ export const createCupRouter = ({
     })
   )
 
-  // Serve cup conclusion image (admin-only, like every other upload route)
+  // Serve cup conclusion image (public read; upload/delete above are admin-only)
   router.get(
     '/:id/conclusion-image/file',
-    authenticateToken,
-    requireAdmin,
+    checkAuth,
     [param('id').isInt().withMessage('Invalid cup ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -689,8 +688,7 @@ export const createCupRouter = ({
       }
       res.set({
         'Content-Type': safeImageContentType(cup.conclusion_image_content_type),
-        // private: a shared cache must not hold admin-only uploads.
-        'Cache-Control': 'private, max-age=31536000, immutable',
+        'Cache-Control': 'public, max-age=31536000, immutable',
         'X-Content-Type-Options': 'nosniff'
       })
       res.sendFile(filePath)

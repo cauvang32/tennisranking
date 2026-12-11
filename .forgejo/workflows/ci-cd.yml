@@ -1,0 +1,188 @@
+name: Test & Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  DEPLOY_PATH: /home/vps/tennisranking
+  PERSISTENT_DATA_PATH: /home/vps/tennisranking-data
+  PRODUCTION_ORIGIN: https://hungsanity.com
+  PRODUCTION_DOMAIN: hungsanity.com
+  GIT_ORIGIN: https://git.quocanh.tech/cauvang32/tennisranking
+  NODE_VERSION: "24.22.3"
+  TRIVY_VERSION: "0.69.3"
+
+jobs:
+  test-security:
+    runs-on: docker-ci
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          node --version
+          npm --version
+          npm ci --include=dev
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Tests
+        env:
+          # Keep React on its development build so @testing-library/react act() works.
+          NODE_ENV: test
+        run: npm test
+
+      - name: NPM Audit
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Trivy filesystem scan
+        run: |
+          set -euo pipefail
+          if ! command -v trivy >/dev/null 2>&1; then
+            arch="$(uname -m)"
+            case "$arch" in
+              x86_64|amd64) trivy_arch="Linux-64bit" ;;
+              aarch64|arm64) trivy_arch="Linux-ARM64" ;;
+              *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
+            esac
+            curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_${trivy_arch}.tar.gz" -o /tmp/trivy.tar.gz
+            tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
+            chmod +x /tmp/trivy
+            export PATH="/tmp:$PATH"
+          fi
+          trivy fs --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --skip-version-check --exit-code 1 .
+
+      - name: Snyk security scan (optional)
+        if: ${{ secrets.SNYK_TOKEN != '' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+        continue-on-error: true
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+          NODE_OPTIONS: --dns-result-order=ipv4first
+        run: |
+          for i in 1 2 3; do
+            echo "snyk attempt #$i ..."
+            if npx --yes snyk@1.1301.0 test --prune-repeated-subdependencies; then
+              exit 0
+            fi
+            echo "snyk attempt #$i failed, retrying in 5s..."
+            sleep 5
+          done
+          exit 1
+
+      - name: Build client & server
+        run: npm run build
+
+      - name: Upload release artifacts
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
+        uses: https://data.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: release-artifacts
+          retention-days: 1
+          path: |
+            dist/
+            build/
+
+  deploy:
+    needs: [test-security]
+    runs-on: vps-shell
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Download release artifacts
+        uses: https://data.forgejo.org/forgejo/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts
+
+      - name: Deploy to VPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACT_DIR="$PWD/release-artifacts"
+          test -f "$ARTIFACT_DIR/dist/index.html"
+          test -f "$ARTIFACT_DIR/build/server.js"
+
+          install -d -m 750 "$PERSISTENT_DATA_PATH/uploads"
+          if [ -d "$DEPLOY_PATH/data/uploads" ]; then
+            cp -a "$DEPLOY_PATH/data/uploads/." "$PERSISTENT_DATA_PATH/uploads/"
+          fi
+
+          cd "$DEPLOY_PATH"
+          git config --global --add safe.directory "$DEPLOY_PATH"
+          git remote set-url origin "$GIT_ORIGIN" || git remote add origin "$GIT_ORIGIN"
+
+          previous_sha="$(git rev-parse HEAD 2>/dev/null || true)"
+          if [ -n "$previous_sha" ] && [ -d dist ] && [ -d build ]; then
+            install -d -m 750 "$PERSISTENT_DATA_PATH/releases/$previous_sha/dist"
+            install -d -m 750 "$PERSISTENT_DATA_PATH/releases/$previous_sha/build"
+            cp -a dist/. "$PERSISTENT_DATA_PATH/releases/$previous_sha/dist/"
+            cp -a build/. "$PERSISTENT_DATA_PATH/releases/$previous_sha/build/"
+          fi
+
+          git fetch origin main
+          git reset --hard "$GITHUB_SHA"
+
+          touch .env
+          chmod 600 .env
+          set_env_value() {
+            key="$1"
+            value="$2"
+            if grep -q "^${key}=" .env; then
+              sed -i "s|^${key}=.*|${key}=${value}|" .env
+            else
+              printf '%s=%s\n' "$key" "$value" >> .env
+            fi
+          }
+          set_env_value UPLOAD_ROOT "$PERSISTENT_DATA_PATH/uploads"
+          set_env_value QUEUE_REDIS_URL "redis://127.0.0.1:6381/0"
+          set_env_value RATE_LIMIT_REDIS_URL "redis://127.0.0.1:6381/1"
+          set_env_value ALLOWED_ORIGINS "$PRODUCTION_ORIGIN"
+          set_env_value PUBLIC_DOMAIN "$PRODUCTION_DOMAIN"
+          set_env_value COOKIE_SECURE "true"
+          set_env_value COOKIE_SAMESITE "strict"
+          set_env_value ALLOW_DEV_ORIGINS "false"
+          set_env_value TRUST_PROXY "true"
+          set_env_value TRUST_PROXY_HOPS "1"
+
+          pm2 stop tennis || true
+          docker compose up -d postgres redis redis-queue
+
+          npm ci --omit=dev
+          rm -rf "$DEPLOY_PATH/build"
+          install -d -m 755 "$DEPLOY_PATH/build"
+          cp -a "$ARTIFACT_DIR/build/." "$DEPLOY_PATH/build/"
+          npm run migrate
+
+          docker compose build tennis-worker
+          docker compose up -d tennis-worker
+
+          rm -rf "$DEPLOY_PATH/dist"
+          install -d -m 755 "$DEPLOY_PATH/dist"
+          cp -a "$ARTIFACT_DIR/dist/." "$DEPLOY_PATH/dist/"
+
+          install -d -m 750 "$PERSISTENT_DATA_PATH/releases/$GITHUB_SHA/dist"
+          install -d -m 750 "$PERSISTENT_DATA_PATH/releases/$GITHUB_SHA/build"
+          cp -a "$ARTIFACT_DIR/dist/." "$PERSISTENT_DATA_PATH/releases/$GITHUB_SHA/dist/"
+          cp -a "$ARTIFACT_DIR/build/." "$PERSISTENT_DATA_PATH/releases/$GITHUB_SHA/build/"
+
+          export UPLOAD_ROOT="$PERSISTENT_DATA_PATH/uploads"
+          export QUEUE_REDIS_URL="redis://127.0.0.1:6381/0"
+          export RATE_LIMIT_REDIS_URL="redis://127.0.0.1:6381/1"
+          pm2 delete tennis || true
+          bash scripts/start-with-redis.sh

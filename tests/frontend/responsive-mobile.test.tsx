@@ -44,15 +44,17 @@ describe('mobile responsive markup', () => {
 
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-  it('marks the rankings table for stacked mobile rows with a label per cell', async () => {
+  it('keeps the rankings table as a single-row horizontal-scroll table on mobile', async () => {
     render(<AppProvider><App /></AppProvider>)
     await screen.findByRole('heading', { name: /Bảng xếp hạng/i })
     await waitFor(() => expect(screen.getByRole('table')).toBeInTheDocument())
     const table = screen.getByRole('table')
-    expect(table.parentElement).toHaveClass('responsive-table')
-    const cells = table.querySelectorAll('td')
-    expect(cells.length).toBeGreaterThan(0)
-    for (const cell of Array.from(cells)) expect(cell).toHaveAttribute('data-label')
+    expect(table).toHaveClass('rankings-table')
+    expect(table.parentElement).toHaveClass('table-container', 'rankings-table-container')
+    expect(table.parentElement).not.toHaveClass('responsive-table')
+    expect(screen.getByText(/Vuốt ngang để xem thêm chỉ số/)).toBeInTheDocument()
+    const headers = Array.from(table.querySelectorAll('thead th')).map(th => th.textContent)
+    expect(headers).toEqual(['Hạng', 'Người chơi', 'Trận', 'Thắng', 'Thua', 'Điểm', 'Chênh lệch', 'Tỷ lệ thắng', 'Phong độ', 'Tiền'])
   })
 
   it('keeps the players table stacked on mobile', async () => {

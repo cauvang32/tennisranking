@@ -36,7 +36,9 @@ export function RankingsFeature() {
         {mode === 'season' && <label>Mùa giải<select value={seasonId} onChange={e => setSeasonId(Number(e.target.value))}>{app.seasons.map(season => <option key={season.id} value={season.id}>{season.name}</option>)}</select></label>}
       </div>
     </div>
-    {loading ? <Loading /> : rankings.length === 0 ? <Empty>Chưa có dữ liệu xếp hạng</Empty> : <div className="table-container responsive-table"><table className="rankings-table">
+    {loading ? <Loading /> : rankings.length === 0 ? <Empty>Chưa có dữ liệu xếp hạng</Empty> : <>
+      <p className="rankings-scroll-hint">Vuốt ngang để xem thêm chỉ số →</p>
+      <div className="table-container rankings-table-container"><table className="rankings-table">
       <thead><tr><th>Hạng</th><th>Người chơi</th><th>Trận</th><th>Thắng</th><th>Thua</th><th>Điểm</th><th>Chênh lệch</th><th>Tỷ lệ thắng</th><th>Phong độ</th><th>Tiền</th></tr></thead>
       <tbody>{rankings.map((row, index) => {
         const played = row.total_matches ?? row.matches_played ?? row.wins + row.losses
@@ -52,6 +54,7 @@ export function RankingsFeature() {
           <td data-label="Tiền">{formatMoney(row.total_money ?? row.money ?? row.money_lost)}</td>
         </tr>
       })}</tbody>
-    </table></div>}
+    </table></div>
+    </>}
   </section>
 }

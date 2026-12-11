@@ -1,0 +1,80 @@
+name: Production Ops
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Operation to perform on production"
+        required: true
+        default: rollback
+        type: choice
+        options:
+          - rollback
+          - stop-production
+      target_sha:
+        description: "Optional commit SHA to roll back to (defaults to HEAD~1)"
+        required: false
+        type: string
+
+concurrency:
+  group: ci-cd-refs/heads/main
+  cancel-in-progress: false
+
+env:
+  DEPLOY_PATH: /home/vps/tennisranking
+  PERSISTENT_DATA_PATH: /home/vps/tennisranking-data
+
+jobs:
+  ops:
+    runs-on: vps-shell
+    steps:
+      - name: Rollback production
+        if: ${{ inputs.action == 'rollback' }}
+        shell: bash
+        env:
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          git config --global --add safe.directory "$DEPLOY_PATH"
+
+          if [ -n "$TARGET_SHA" ]; then
+            ROLLBACK_SHA="$(git rev-parse "$TARGET_SHA")"
+          else
+            ROLLBACK_SHA="$(git rev-parse HEAD~1)"
+          fi
+
+          echo "Rolling back to $ROLLBACK_SHA..."
+          test -f "$PERSISTENT_DATA_PATH/releases/$ROLLBACK_SHA/dist/index.html"
+          test -f "$PERSISTENT_DATA_PATH/releases/$ROLLBACK_SHA/build/server.js"
+
+          git reset --hard "$ROLLBACK_SHA"
+
+          pm2 stop tennis || true
+          npm ci --omit=dev
+          rm -rf "$DEPLOY_PATH/build"
+          install -d -m 755 "$DEPLOY_PATH/build"
+          cp -a "$PERSISTENT_DATA_PATH/releases/$ROLLBACK_SHA/build/." "$DEPLOY_PATH/build/"
+          npm run migrate
+
+          rm -rf "$DEPLOY_PATH/dist"
+          install -d -m 755 "$DEPLOY_PATH/dist"
+          cp -a "$PERSISTENT_DATA_PATH/releases/$ROLLBACK_SHA/dist/." "$DEPLOY_PATH/dist/"
+
+          docker compose build tennis-worker
+          docker compose up -d tennis-worker
+
+          export UPLOAD_ROOT="$PERSISTENT_DATA_PATH/uploads"
+          export QUEUE_REDIS_URL="redis://127.0.0.1:6381/0"
+          export RATE_LIMIT_REDIS_URL="redis://127.0.0.1:6381/1"
+          pm2 delete tennis || true
+          bash scripts/start-with-redis.sh
+
+      - name: Stop production
+        if: ${{ inputs.action == 'stop-production' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_PATH" || true
+          pm2 stop tennis || true
+          pm2 delete tennis || true

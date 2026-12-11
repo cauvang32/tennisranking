@@ -5,6 +5,7 @@
   --ui-control: 40px;
   --ui-panel-padding: 1rem;
   --ui-gap: 1rem;
+  --sticky-col-shadow: 6px 0 10px -6px rgb(15 23 42 / 35%);
 }
 
 .react-app svg { flex: 0 0 auto; }
@@ -346,10 +347,16 @@
 .id-badge { display: inline-flex; padding: 0.18rem 0.42rem; border-radius: 6px; background: var(--surface-hover); color: var(--text-secondary); font: 0.7rem var(--font-mono); }
 .accounts-table small { color: var(--text-secondary); }
 
+.rankings-scroll-hint { display: none; }
 .rankings-table td:not(:nth-child(2)) { font-variant-numeric: tabular-nums; }
-.rankings-table .rank-1 { background: color-mix(in srgb, #f59e0b 8%, var(--surface)); }
-.rankings-table .rank-2 { background: color-mix(in srgb, #94a3b8 7%, var(--surface)); }
-.rankings-table .rank-3 { background: color-mix(in srgb, #c26f32 7%, var(--surface)); }
+.rankings-table th:first-child, .rankings-table td:first-child { text-align: center; }
+.rankings-table td:nth-child(2) { white-space: nowrap; }
+.rankings-table th:nth-child(10), .rankings-table td:nth-child(10) { text-align: right; white-space: nowrap; }
+.rankings-table tbody tr { --row-bg: var(--surface); background: var(--row-bg); }
+.rankings-table tbody tr.rank-1 { --row-bg: color-mix(in srgb, #f59e0b 8%, var(--surface)); }
+.rankings-table tbody tr.rank-2 { --row-bg: color-mix(in srgb, #94a3b8 7%, var(--surface)); }
+.rankings-table tbody tr.rank-3 { --row-bg: color-mix(in srgb, #c26f32 7%, var(--surface)); }
+.rankings-table tbody tr:hover { --row-bg: color-mix(in srgb, var(--primary) 6%, var(--surface)); background: var(--row-bg); }
 .rank-badge { display: inline-grid; min-width: 1.75rem; height: 1.75rem; place-items: center; border-radius: 8px; background: var(--surface-hover); font-weight: 800; }
 .form-indicator { display: flex; gap: 0.25rem; }
 .form-dot { display: inline-grid; width: 1.4rem; height: 1.4rem; place-items: center; border-radius: 999px; color: white; font-size: 0.68rem; font-weight: 800; }
@@ -465,7 +472,7 @@
 .file-button { cursor: pointer; }
 
 @media (prefers-color-scheme: dark) {
-  .react-app { color-scheme: dark; }
+  .react-app { color-scheme: dark; --sticky-col-shadow: 6px 0 10px -6px rgb(0 0 0 / 45%); }
   .react-app .app-header { box-shadow: 0 6px 22px rgb(0 0 0 / 24%); }
   .ui-panel, .react-card, .match-card, .season-card, .cup-card, .image-editor-card, .react-app .table-container { box-shadow: 0 10px 30px rgb(0 0 0 / 18%); }
   .tone-info { color: #60a5fa; }
@@ -525,6 +532,22 @@
   .react-app .responsive-table td::before { content: attr(data-label); color: var(--text-secondary); font-size: 0.68rem; font-weight: 700; text-align: left; }
   .react-app .responsive-table td:first-child { grid-column: 1 / -1; }
   .react-app .responsive-table td:nth-child(2) { font-size: 0.92rem; }
+  .rankings-scroll-hint { display: block; margin: 0 0 0.45rem; color: var(--text-secondary); font-size: 0.72rem; text-align: right; }
+  .react-app .rankings-table-container { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+  .react-app .rankings-table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; }
+  .react-app .rankings-table th, .react-app .rankings-table td { padding: 0.5rem 0.55rem; font-size: 0.78rem; white-space: nowrap; }
+  .react-app .rankings-table th { padding: 0.55rem 0.55rem; font-size: 0.64rem; }
+  .react-app .rankings-table th:first-child,
+  .react-app .rankings-table td:first-child { position: sticky; left: 0; width: 2.75rem; min-width: 2.75rem; }
+  .react-app .rankings-table th:nth-child(2),
+  .react-app .rankings-table td:nth-child(2) { position: sticky; left: 2.75rem; min-width: 6.75rem; max-width: 8.5rem; overflow: hidden; text-overflow: ellipsis; border-right: 1px solid var(--border); box-shadow: var(--sticky-col-shadow); }
+  .react-app .rankings-table th:first-child,
+  .react-app .rankings-table th:nth-child(2) { z-index: 4; background: var(--surface-hover); }
+  .react-app .rankings-table td:first-child,
+  .react-app .rankings-table td:nth-child(2) { z-index: 2; background: var(--row-bg); }
+  .react-app .rankings-table .rank-badge { min-width: 1.5rem; height: 1.5rem; font-size: 0.75rem; }
+  .react-app .rankings-table .form-indicator { gap: 0.18rem; }
+  .react-app .rankings-table .form-dot { width: 1.2rem; height: 1.2rem; font-size: 0.62rem; }
   .match-result { min-height: 72px; }
   .react-modal .modal-header, .react-modal .modal-body, .react-modal .modal-footer { padding: 0.9rem; }
 }

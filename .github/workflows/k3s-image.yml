@@ -59,4 +59,4 @@ jobs:
           cache-to: type=gha,mode=max
 
   # Deliberately no deployment job, environment, kubeconfig, kubectl, or K3s
-  # credentials. GitLab is the sole deployment authority.
+  # credentials. Forgejo is the sole deployment authority.

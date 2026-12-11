@@ -16,7 +16,7 @@ env:
   PERSISTENT_DATA_PATH: /home/vps/tennisranking-data
   PRODUCTION_ORIGIN: https://hungsanity.com
   PRODUCTION_DOMAIN: hungsanity.com
-  GIT_ORIGIN: https://git.quocanh.tech/cauvang32/tennisranking
+  GIT_ORIGIN: git@git.quocanh.tech:cauvang32/tennisranking.git
   NODE_VERSION: "24.22.3"
   TRIVY_VERSION: "0.69.3"
 

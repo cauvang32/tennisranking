@@ -13,6 +13,8 @@ interface AppContextValue {
   loading: boolean
   error: string | null
   revision: number
+  bannerSeasonId: number | null
+  setBannerSeasonId: (seasonId: number | null) => void
   reload: () => Promise<void>
   login: (username: string, password: string) => Promise<string | null>
   logout: () => Promise<void>
@@ -26,6 +28,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
+  const [bannerSeasonId, setBannerSeasonId] = useState<number | null>(null)
   const [toast, setToast] = useState<{ message: string; kind: string } | null>(null)
 
   const reload = useCallback(async () => {
@@ -113,11 +116,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     loading,
     error,
     revision,
+    bannerSeasonId,
+    setBannerSeasonId,
     reload,
     login,
     logout,
     notify
-  }), [data, error, loading, login, logout, notify, reload, revision, user])
+  }), [bannerSeasonId, data, error, loading, login, logout, notify, reload, revision, user])
 
   return <AppContext.Provider value={value}>
     {children}

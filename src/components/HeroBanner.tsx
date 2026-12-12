@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import type { SiteImage } from '../../shared/domain'
+import { useEffect, useMemo, useState } from 'react'
+import type { Season, SiteImage } from '../../shared/domain'
 import { api } from '../api/client'
 import { useApp } from '../app/app-context'
 
@@ -10,14 +10,17 @@ import { useApp } from '../app/app-context'
 const heroFileUrl = (image: SiteImage) =>
   `${api.baseUrl}/images/hero_banner/file?v=${encodeURIComponent(image.updated_at || image.filename || 'latest')}`
 
+const seasonBannerUrl = (season: Season) =>
+  `${api.baseUrl}/images/season/${season.id}/banner/file?v=${encodeURIComponent(season.banner_image_updated_at || season.banner_image_filename || 'latest')}`
+
 /**
  * Full-width cover image ("Ảnh bìa") shown at the very top of the page, above
- * the sticky header. Only renders when an admin has uploaded and activated a
- * hero banner — otherwise the page is unchanged (hardcoded emoji header).
- * Anyone can see it; only admins can change it.
+ * the sticky header. Resolves the active ranking context's season banner when
+ * available (selected season, day's season, or newest season for lifetime),
+ * falling back to the global `hero_banner` site image.
  */
 export function HeroBanner() {
-  const { revision } = useApp()
+  const { revision, seasons, bannerSeasonId } = useApp()
   const [hero, setHero] = useState<SiteImage | null>(null)
 
   useEffect(() => {
@@ -31,6 +34,23 @@ export function HeroBanner() {
       .catch(() => { if (!cancelled) setHero(null) })
     return () => { cancelled = true }
   }, [revision])
+
+  const targetSeason = useMemo(() => {
+    if (bannerSeasonId !== null) {
+      return seasons.find(season => season.id === bannerSeasonId) || null
+    }
+    return [...seasons].sort((a, b) => b.start_date.localeCompare(a.start_date) || b.id - a.id)[0] || null
+  }, [bannerSeasonId, seasons])
+
+  if (targetSeason?.has_banner_image) {
+    return (
+      <div className="hero-banner">
+        <div className="hero-banner-inner">
+          <img className="hero-banner-image" src={seasonBannerUrl(targetSeason)} alt={targetSeason.name} />
+        </div>
+      </div>
+    )
+  }
 
   if (!hero) return null
 

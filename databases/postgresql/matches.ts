@@ -214,8 +214,11 @@ export class MatchesMethods extends DatabaseCore {
 
   async getPlayDates() {
     const result = await this.query(`
-      SELECT DISTINCT TO_CHAR(play_date, 'YYYY-MM-DD') as play_date
+      SELECT
+        TO_CHAR(play_date, 'YYYY-MM-DD') as play_date,
+        (ARRAY_AGG(season_id ORDER BY id DESC))[1] as season_id
       FROM matches
+      GROUP BY play_date
       ORDER BY play_date DESC
     `)
     return result.rows

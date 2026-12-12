@@ -31,6 +31,12 @@ export class SchemaMethods extends DatabaseCore {
           auto_end BOOLEAN DEFAULT true,
           description TEXT,
           lose_money_per_loss INTEGER DEFAULT 20000,
+          highlighted_players JSONB NOT NULL DEFAULT '[]'::jsonb,
+          banner_image_path VARCHAR(500),
+          banner_image_filename VARCHAR(255),
+          banner_image_content_type VARCHAR(100),
+          banner_image_size INTEGER,
+          banner_image_updated_at TIMESTAMP,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           ended_at TIMESTAMP,
           ended_by VARCHAR(255)
@@ -408,6 +414,17 @@ export class SchemaMethods extends DatabaseCore {
               CHECK (status IN ('scheduled', 'in_progress', 'completed', 'forfeited', 'cancelled', 'locked'));
           END IF;
         END $$;
+      `)
+
+      // Ensure season highlights and per-season banner columns exist on upgraded DBs
+      await client.query(`
+        ALTER TABLE seasons
+          ADD COLUMN IF NOT EXISTS highlighted_players JSONB NOT NULL DEFAULT '[]'::jsonb,
+          ADD COLUMN IF NOT EXISTS banner_image_path VARCHAR(500),
+          ADD COLUMN IF NOT EXISTS banner_image_filename VARCHAR(255),
+          ADD COLUMN IF NOT EXISTS banner_image_content_type VARCHAR(100),
+          ADD COLUMN IF NOT EXISTS banner_image_size INTEGER,
+          ADD COLUMN IF NOT EXISTS banner_image_updated_at TIMESTAMP
       `)
 
       await client.query('COMMIT')

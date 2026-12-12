@@ -4,6 +4,16 @@ export type ViewMode = 'daily' | 'season' | 'lifetime'
 export type CupStatus = 'draft' | 'scheduled' | 'in_progress' | 'completed' | 'cancelled'
 export type CupFormat = 'single_elimination' | 'double_elimination' | 'round_robin'
 
+export const HIGHLIGHT_ANIMATIONS = ['none', 'glow', 'shimmer', 'pulse', 'neon', 'rainbow', 'sparkle'] as const
+export type HighlightAnimation = (typeof HIGHLIGHT_ANIMATIONS)[number]
+
+export interface SeasonHighlight {
+  playerId: number
+  color: string
+  animation: HighlightAnimation
+  label?: string | null
+}
+
 export interface AuthUser {
   id?: number
   username: string
@@ -32,6 +42,10 @@ export interface Season {
   final_results?: string | null
   conclusion_image_path?: string | null
   conclusion_image_filename?: string | null
+  highlighted_players?: SeasonHighlight[]
+  has_banner_image?: boolean
+  banner_image_filename?: string | null
+  banner_image_updated_at?: string | null
   created_at?: string
 }
 

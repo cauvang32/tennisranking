@@ -79,4 +79,41 @@ export class ImagesMethods extends DatabaseCore {
   }
 
 
+  // ── Per-season page banner image ──────────────────────────────────────────
+  async getSeasonBannerImage(seasonId) {
+    const result = await this.query(`
+      SELECT id, banner_image_path, banner_image_filename,
+             banner_image_content_type, banner_image_size, banner_image_updated_at
+      FROM seasons WHERE id = $1
+    `, [seasonId])
+    return result.rows[0] || null
+  }
+
+
+  async uploadSeasonBannerImage(seasonId, { filename, storage_path, content_type, file_size }) {
+    await this.query(`
+      UPDATE seasons SET
+        banner_image_path = $1,
+        banner_image_filename = $2,
+        banner_image_content_type = $3,
+        banner_image_size = $4,
+        banner_image_updated_at = NOW()
+      WHERE id = $5
+    `, [storage_path, filename, content_type, file_size, seasonId])
+  }
+
+
+  async deleteSeasonBannerImage(seasonId) {
+    await this.query(`
+      UPDATE seasons SET
+        banner_image_path = NULL,
+        banner_image_filename = NULL,
+        banner_image_content_type = NULL,
+        banner_image_size = NULL,
+        banner_image_updated_at = NULL
+      WHERE id = $1
+    `, [seasonId])
+  }
+
+
 }

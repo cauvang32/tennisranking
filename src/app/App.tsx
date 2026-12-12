@@ -49,6 +49,11 @@ export function App() {
     return [...coreTabs, managementTab]
   }, [app.isAdmin, managementTabs, visibleTabs])
   const isManagementTab = managementTabs.some(item => item.id === tab)
+  const { setBannerSeasonId } = app
+
+  useEffect(() => {
+    if (tab !== 'rankings') setBannerSeasonId(null)
+  }, [setBannerSeasonId, tab])
 
   useEffect(() => {
     const syncTab = () => {

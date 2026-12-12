@@ -376,6 +376,116 @@ export const createImageRouter = ({
     })
   )
 
+  // ── POST /api/images/season/:seasonId/banner — Upload per-season page banner ──
+  router.post(
+    '/season/:seasonId/banner',
+    authenticateToken,
+    requireAdmin,
+    [param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')],
+    handleValidationErrors,
+    seasonImageUpload.single('image'),
+    validateUploadedImage,
+    asyncHandler(async (req, res) => {
+      const seasonId = parseInt(String(req.params.seasonId))
+
+      if (!req.file) {
+        res.status(400).json({ error: 'No image file provided' })
+        return
+      }
+
+      const uploadedPath = resolveAbsoluteUploadPath(req.file.path)
+      if (!uploadedPath) {
+        return res.status(400).json({ error: 'Invalid upload path' })
+      }
+
+      const existingBanner = await db.getSeasonBannerImage(seasonId)
+      if (!existingBanner) {
+        await fsPromises.unlink(uploadedPath).catch(() => {})
+        return res.status(404).json({ error: 'Season not found' })
+      }
+
+      const storagePath = toStoredUploadPath(uploadedPath)
+
+      await db.uploadSeasonBannerImage(seasonId, {
+        filename: req.file.originalname,
+        storage_path: storagePath,
+        content_type: req.file.mimetype,
+        file_size: req.file.size
+      })
+      if (existingBanner.banner_image_path &&
+          existingBanner.banner_image_path !== storagePath) {
+        const oldPath = resolveUploadPath(existingBanner.banner_image_path)
+        if (oldPath) await fsPromises.unlink(oldPath).catch(() => {})
+      }
+
+      await rankingsCache.invalidateOnSeasonChange()
+      res.json({
+        success: true,
+        message: 'Season banner uploaded successfully',
+        url: `/api/images/season/${seasonId}/banner/file`
+      })
+    })
+  )
+
+  // ── GET /api/images/season/:seasonId/banner/file — Serve per-season page banner ──
+  router.get(
+    '/season/:seasonId/banner/file',
+    checkAuth,
+    [param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')],
+    handleValidationErrors,
+    asyncHandler(async (req, res) => {
+      const seasonId = parseInt(String(req.params.seasonId))
+      const season = await db.getSeasonBannerImage(seasonId)
+      if (!season || !season.banner_image_path) {
+        res.status(404).json({ error: 'Season banner not found' })
+        return
+      }
+
+      const filePath = resolveUploadPath(season.banner_image_path)
+      if (!filePath || !fs.existsSync(filePath)) {
+        res.status(404).json({ error: 'Image file not found on disk' })
+        return
+      }
+
+      res.set({
+        'Content-Type': safeImageContentType(season.banner_image_content_type),
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff'
+      })
+      res.sendFile(filePath)
+    })
+  )
+
+  // ── DELETE /api/images/season/:seasonId/banner — Remove per-season page banner ──
+  router.delete(
+    '/season/:seasonId/banner',
+    authenticateToken,
+    requireAdmin,
+    conditionalRateLimit(deleteLimiter),
+    [param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')],
+    handleValidationErrors,
+    asyncHandler(async (req, res) => {
+      const seasonId = parseInt(String(req.params.seasonId))
+      const season = await db.getSeasonBannerImage(seasonId)
+
+      if (!season) {
+        res.status(404).json({ error: 'Season not found' })
+        return
+      }
+
+      if (season.banner_image_path) {
+        const oldPath = resolveUploadPath(season.banner_image_path)
+        if (oldPath) {
+          try { await fsPromises.unlink(oldPath) } catch { /* file may already be gone */ }
+        }
+      }
+
+      await db.deleteSeasonBannerImage(seasonId)
+      await rankingsCache.invalidateOnSeasonChange()
+      res.json({ success: true, message: 'Season banner removed' })
+    })
+  )
+
   // ── POST /api/images/migrate-hero — One-time migration: copy public/image.png ──
   router.post(
     '/migrate-hero',

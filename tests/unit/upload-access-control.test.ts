@@ -33,6 +33,7 @@ await mkdir(join(uploadRoot, 'seasons', '3'), { recursive: true })
 await mkdir(join(uploadRoot, 'cups', '7'), { recursive: true })
 await writeFile(join(uploadRoot, 'site', 'hero.png'), PNG_1PX)
 await writeFile(join(uploadRoot, 'seasons', '3', 'conclusion.png'), PNG_1PX)
+await writeFile(join(uploadRoot, 'seasons', '3', 'banner.png'), PNG_1PX)
 await writeFile(join(uploadRoot, 'cups', '7', 'conclusion.png'), PNG_1PX)
 
 const security = createSecurityHelpers({
@@ -83,12 +84,18 @@ const db = {
     if (id === 3) touched.writes++
     return { id, conclusion_image_path: 'seasons/3/conclusion.png', conclusion_image_content_type: 'image/png' }
   },
+  getSeasonBannerImage: async (id) => {
+    if (id === 3) touched.writes++
+    return { id, banner_image_path: 'seasons/3/banner.png', banner_image_content_type: 'image/png' }
+  },
   getCupById: async (id) => {
     if (id === 7) touched.writes++
     return { id, conclusion_image_path: 'cups/7/conclusion.png', conclusion_image_content_type: 'image/png' }
   },
   upsertSiteImage: async () => { touched.writes++ },
   deleteSeasonConclusionImage: async () => { touched.writes++ },
+  uploadSeasonBannerImage: async () => { touched.writes++ },
+  deleteSeasonBannerImage: async () => { touched.writes++ },
   uploadCupConclusionImage: async () => { touched.writes++ }
 }
 
@@ -153,11 +160,14 @@ describe('image reads are public', () => {
     expect(cacheControl).toContain('immutable')
   })
 
-  it('serves season and cup conclusion images anonymously', async () => {
+  it('serves season banner and conclusion images anonymously', async () => {
     const season = await call('/api/images/season/3/conclusion/file')
+    const seasonBanner = await call('/api/images/season/3/banner/file')
     const cup = await call('/api/cups/7/conclusion-image/file')
     expect(season.status).toBe(200)
     expect((season.headers.get('cache-control') || '')).toContain('public')
+    expect(seasonBanner.status).toBe(200)
+    expect((seasonBanner.headers.get('cache-control') || '')).toContain('public')
     expect(cup.status).toBe(200)
     expect((cup.headers.get('cache-control') || '')).toContain('public')
   })
@@ -206,6 +216,17 @@ describe('image writes are admin-only', () => {
     touched.writes = 0
     const res = await call('/api/images/season/3/conclusion', { method: 'DELETE', token: editorToken })
     expect(res.status).toBe(403)
+    expect(touched.writes).toBe(0)
+  })
+
+  it('rejects an editor writing or deleting a season banner image', async () => {
+    touched.writes = 0
+    const postRes = await call('/api/images/season/3/banner', { method: 'POST', token: editorToken })
+    expect(postRes.status).toBe(403)
+    const delRes = await call('/api/images/season/3/banner', { method: 'DELETE', token: editorToken })
+    expect(delRes.status).toBe(403)
+    const anonRes = await call('/api/images/season/3/banner', { method: 'POST' })
+    expect(anonRes.status).toBe(401)
     expect(touched.writes).toBe(0)
   })
 

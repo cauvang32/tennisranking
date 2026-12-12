@@ -1,6 +1,9 @@
+import fsPromises from 'fs/promises'
 import { Router } from 'express'
 import { body, param } from 'express-validator'
 import config from '../config/env.js'
+import { resolveUploadPath } from '../lib/upload-storage.js'
+import { HIGHLIGHT_ANIMATIONS, type SeasonHighlight } from '../shared/domain.js'
 import { asyncHandler } from '../utils/async-handler.js'
 
 export const createSeasonRouter = ({
@@ -281,7 +284,14 @@ export const createSeasonRouter = ({
         res.status(400).json({ error: 'Cannot delete active season. Please end the season first.' })
         return
       }
+      const banner = typeof db.getSeasonBannerImage === 'function' ? await db.getSeasonBannerImage(seasonId) : null
       await db.deleteSeason(seasonId)
+      for (const relPath of [season.conclusion_image_path, banner?.banner_image_path]) {
+        if (relPath) {
+          const absPath = resolveUploadPath(relPath)
+          if (absPath) await fsPromises.unlink(absPath).catch(() => {})
+        }
+      }
       await rankingsCache.invalidateOnSeasonChange()
       res.json({ success: true, message: 'Season deleted successfully' })
     })
@@ -321,6 +331,100 @@ export const createSeasonRouter = ({
       await db.updateSeason(seasonId, season.name, season.start_date, season.end_date, season.auto_end, season.description || '', season.lose_money_per_loss ?? null, finalResults ?? null)
       await rankingsCache.invalidateOnSeasonChange()
       res.json({ success: true, message: 'Final results updated' })
+    })
+  )
+
+  // ── Ended-season player highlights (up to 2 arbitrary players) ────────────
+  router.put(
+    '/:id/highlights',
+    authenticateToken,
+    requireEditor,
+    [
+      param('id').isInt({ min: 1 }).withMessage('Invalid season ID'),
+      body('highlights').isArray({ max: 2 }).withMessage('Maximum 2 highlighted players allowed')
+    ],
+    handleValidationErrors,
+    asyncHandler(async (req, res) => {
+      const seasonId = parseInt(String(req.params.id))
+      const season = await db.getSeasonById(seasonId)
+      if (!season) {
+        res.status(404).json({ error: 'Season not found' })
+        return
+      }
+      if (season.is_active) {
+        res.status(400).json({ error: 'Highlights can only be configured after the season has ended' })
+        return
+      }
+
+      const rawList = req.body.highlights as unknown[]
+      const sanitized: SeasonHighlight[] = []
+      const seenPlayerIds = new Set<number>()
+
+      for (const item of rawList) {
+        if (!item || typeof item !== 'object') {
+          res.status(400).json({ error: 'Invalid highlight entry' })
+          return
+        }
+        const entry = item as Record<string, unknown>
+        const playerId = Number(entry.playerId)
+        if (!Number.isInteger(playerId) || playerId < 1) {
+          res.status(400).json({ error: 'Invalid highlighted player ID' })
+          return
+        }
+        if (seenPlayerIds.has(playerId)) {
+          res.status(400).json({ error: 'Duplicate highlighted player ID' })
+          return
+        }
+        seenPlayerIds.add(playerId)
+
+        if (typeof entry.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(entry.color)) {
+          res.status(400).json({ error: 'Highlight color must be a #RRGGBB hex value' })
+          return
+        }
+
+        const animation = entry.animation
+        if (typeof animation !== 'string' || !(HIGHLIGHT_ANIMATIONS as readonly string[]).includes(animation)) {
+          res.status(400).json({ error: 'Invalid highlight animation' })
+          return
+        }
+
+        let label: string | null = null
+        if (entry.label !== undefined && entry.label !== null) {
+          if (typeof entry.label !== 'string') {
+            res.status(400).json({ error: 'Highlight label must be a string' })
+            return
+          }
+          const trimmed = entry.label.trim()
+          if (trimmed.length > 24) {
+            res.status(400).json({ error: 'Highlight label must be 24 characters or fewer' })
+            return
+          }
+          if (/[<>]/.test(trimmed)) {
+            res.status(400).json({ error: 'Highlight label contains invalid characters' })
+            return
+          }
+          label = trimmed || null
+        }
+
+        sanitized.push({
+          playerId,
+          color: entry.color.toLowerCase(),
+          animation: animation as SeasonHighlight['animation'],
+          label
+        })
+      }
+
+      if (sanitized.length > 0) {
+        const existingIds = await db.getExistingPlayerIds(sanitized.map(item => item.playerId))
+        if (existingIds.length !== sanitized.length) {
+          res.status(400).json({ error: 'One or more highlighted players do not exist' })
+          return
+        }
+      }
+
+      await db.updateSeasonHighlights(seasonId, sanitized)
+      await rankingsCache.invalidateOnSeasonChange()
+      res.json({ success: true, highlights: sanitized })
     })
   )
 

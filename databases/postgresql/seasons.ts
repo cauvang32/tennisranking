@@ -12,6 +12,10 @@ const SEASON_SELECT_COLS = `
   conclusion_image_filename,
   conclusion_image_content_type,
   conclusion_image_size,
+  COALESCE(highlighted_players, '[]'::jsonb) as highlighted_players,
+  (banner_image_path IS NOT NULL) as has_banner_image,
+  banner_image_filename,
+  banner_image_updated_at,
   created_at, ended_at, ended_by`
 
 
@@ -124,6 +128,24 @@ export class SeasonsMethods extends DatabaseCore {
   async getSeasonById(seasonId) {
     const result = await this.query(`SELECT ${SEASON_SELECT_COLS} FROM seasons WHERE id = $1`, [seasonId])
     return result.rows[0] || null
+  }
+
+
+  async updateSeasonHighlights(seasonId, highlights) {
+    await this.query(
+      'UPDATE seasons SET highlighted_players = $1::jsonb WHERE id = $2',
+      [JSON.stringify(highlights), seasonId]
+    )
+  }
+
+
+  async getExistingPlayerIds(playerIds) {
+    if (!playerIds.length) return []
+    const result = await this.query(
+      'SELECT id FROM players WHERE id = ANY($1::int[])',
+      [playerIds]
+    )
+    return result.rows.map(row => row.id)
   }
 
 

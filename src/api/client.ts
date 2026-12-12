@@ -26,6 +26,7 @@ export interface InitData {
   seasons: Season[]
   activeSeasons: Season[]
   playDates: string[]
+  playDateSeasons: Record<string, number>
   activeSeason: Season | null
   defaultDate: string | null
   defaultDateRankings: Ranking[]
@@ -36,13 +37,24 @@ export interface InitData {
   csrfToken: string
 }
 
-type RawPlayDate = string | { play_date?: string | null }
-type RawInitData = Omit<InitData, 'playDates'> & { playDates?: RawPlayDate[] }
+type RawPlayDate = string | { play_date?: string | null; season_id?: number | null }
+type RawInitData = Omit<InitData, 'playDates' | 'playDateSeasons'> & { playDates?: RawPlayDate[] }
 
 function normalizePlayDates(values: RawPlayDate[] | undefined): string[] {
   return (values || [])
     .map(value => typeof value === 'string' ? value : value.play_date || '')
     .filter((value): value is string => Boolean(value))
+}
+
+function normalizePlayDateSeasons(values: RawPlayDate[] | undefined): Record<string, number> {
+  const map: Record<string, number> = {}
+  for (const value of values || []) {
+    if (typeof value === 'object' && value !== null && value.play_date && typeof value.season_id === 'number') {
+      const dateKey = value.play_date.split('T')[0]
+      if (dateKey) map[dateKey] = value.season_id
+    }
+  }
+  return map
 }
 
 interface LoginResult {
@@ -147,7 +159,11 @@ class ApiClient {
 
   init = async (): Promise<InitData> => {
     const data = await this.request<RawInitData>('/init')
-    return { ...data, playDates: normalizePlayDates(data.playDates) }
+    return {
+      ...data,
+      playDates: normalizePlayDates(data.playDates),
+      playDateSeasons: normalizePlayDateSeasons(data.playDates)
+    }
   }
   players = () => this.request<Player[]>('/players')
   seasons = () => this.request<Season[]>('/seasons')

@@ -357,6 +357,60 @@
 .rankings-table tbody tr.rank-2 { --row-bg: color-mix(in srgb, #94a3b8 7%, var(--surface)); }
 .rankings-table tbody tr.rank-3 { --row-bg: color-mix(in srgb, #c26f32 7%, var(--surface)); }
 .rankings-table tbody tr:hover { --row-bg: color-mix(in srgb, var(--primary) 6%, var(--surface)); background: var(--row-bg); }
+.rankings-table tbody tr.highlighted-row { --row-bg: color-mix(in srgb, var(--hl-color, #f59e0b) 18%, var(--surface)); background: var(--row-bg); }
+.rankings-table tbody tr.highlighted-row:hover { --row-bg: color-mix(in srgb, var(--hl-color, #f59e0b) 25%, var(--surface)); background: var(--row-bg); }
+.rankings-table tbody tr.highlighted-row td:first-child { box-shadow: inset 4px 0 0 var(--hl-color, #f59e0b); }
+.player-name-cell { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; }
+.highlight-badge { display: inline-flex; align-items: center; padding: 0.14rem 0.48rem; border: 1px solid color-mix(in srgb, var(--hl-color, #f59e0b) 55%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--hl-color, #f59e0b) 20%, var(--surface)); color: var(--text); font-size: 0.66rem; font-weight: 750; line-height: 1.2; white-space: nowrap; }
+.hl-anim-glow { animation: hlGlow 2.4s ease-in-out infinite; }
+.hl-anim-shimmer .highlight-badge { background-image: linear-gradient(110deg, transparent 20%, rgb(255 255 255 / 45%) 50%, transparent 80%); background-size: 220% 100%; animation: hlShimmer 2.2s linear infinite; }
+.hl-anim-pulse .highlight-badge { animation: hlPulse 1.8s ease-in-out infinite; }
+.hl-anim-neon td { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 65%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 65%, transparent); }
+.hl-anim-neon td:first-child { box-shadow: inset 4px 0 0 var(--hl-color, #f59e0b), inset 0 1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 65%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 65%, transparent); }
+.hl-anim-neon .highlight-badge { animation: hlNeon 1.9s ease-in-out infinite; }
+.hl-anim-rainbow .highlight-badge { border-color: transparent; background: linear-gradient(120deg, #f59e0b, #10b981, #3b82f6, #ec4899, #f59e0b); background-size: 240% 240%; color: white; animation: hlRainbow 3.2s linear infinite; }
+.hl-anim-sparkle .highlight-badge { animation: hlSparkle 1.6s ease-in-out infinite; }
+@keyframes hlGlow {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.09); }
+}
+@keyframes hlShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@keyframes hlPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+@keyframes hlNeon {
+  0%, 100% { box-shadow: 0 0 6px color-mix(in srgb, var(--hl-color, #f59e0b) 55%, transparent); }
+  50% { box-shadow: 0 0 14px color-mix(in srgb, var(--hl-color, #f59e0b) 85%, transparent); }
+}
+@keyframes hlRainbow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+@keyframes hlSparkle {
+  0%, 100% { filter: drop-shadow(0 0 0 transparent); transform: translateY(0); }
+  50% { filter: drop-shadow(0 0 6px var(--hl-color, #f59e0b)); transform: translateY(-1px); }
+}
+.highlights-modal-body { gap: 0.9rem; }
+.highlights-modal-hint { margin: 0; color: var(--text-secondary); font-size: 0.8rem; }
+.highlight-slots-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.9rem; }
+.highlight-slot-card { display: grid; gap: 0.7rem; margin: 0; padding: 0.85rem; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); }
+.highlight-slot-header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.highlight-slot-header legend { padding: 0; font-size: 0.85rem; font-weight: 750; color: var(--text); }
+.color-input-row { display: grid; grid-template-columns: 48px 1fr; gap: 0.5rem; align-items: center; }
+.color-input-row input[type="color"] { width: 48px; height: var(--ui-control); padding: 0.2rem; cursor: pointer; }
+.color-swatches { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.2rem; }
+.color-swatch { width: 24px; height: 24px; padding: 0; border: 2px solid transparent; border-radius: 999px; cursor: pointer; }
+.color-swatch.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--surface); }
+.highlight-preview-row { padding: 0.6rem 0.75rem; border: 1px solid color-mix(in srgb, var(--hl-color, #f59e0b) 40%, var(--border)); border-left: 4px solid var(--hl-color, #f59e0b); border-radius: 10px; background: color-mix(in srgb, var(--hl-color, #f59e0b) 18%, var(--surface)); }
+.season-banner-field { gap: 0.55rem; }
+.season-banner-preview { max-width: 100%; max-height: 150px; border: 1px solid var(--border); border-radius: 10px; object-fit: cover; }
+.season-banner-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.season-banners-section { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border); }
+.season-banners-section .subsection-heading h3 { margin: 0 0 0.5rem; font-size: 1rem; color: var(--text-inverse); }
 .rank-badge { display: inline-grid; min-width: 1.75rem; height: 1.75rem; place-items: center; border-radius: 8px; background: var(--surface-hover); font-weight: 800; }
 .form-indicator { display: flex; gap: 0.25rem; }
 .form-dot { display: inline-grid; width: 1.4rem; height: 1.4rem; place-items: center; border-radius: 999px; color: white; font-size: 0.68rem; font-weight: 800; }
@@ -534,6 +588,8 @@
   .score-editor { grid-column: auto; grid-row: auto; grid-template-columns: 1fr; }
   .react-form-grid { grid-template-columns: 1fr; }
   .react-form-grid .full-width { grid-column: auto; }
+  .highlight-slots-grid { grid-template-columns: 1fr; }
+  .color-swatch { width: 32px; height: 32px; }
   .matches-grid, .seasons-grid, .cups-grid, .image-editor-grid, .data-actions-grid { grid-template-columns: 1fr; }
   .health-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .react-app .responsive-table table, .react-app .responsive-table tbody { display: block; width: 100%; }
@@ -607,4 +663,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .react-app .tab-content { animation: none; }
+  .hl-anim-glow,
+  .hl-anim-shimmer .highlight-badge,
+  .hl-anim-pulse .highlight-badge,
+  .hl-anim-neon .highlight-badge,
+  .hl-anim-rainbow .highlight-badge,
+  .hl-anim-sparkle .highlight-badge { animation: none; }
 }

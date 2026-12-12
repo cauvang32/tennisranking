@@ -357,38 +357,101 @@
 .rankings-table tbody tr.rank-2 { --row-bg: color-mix(in srgb, #94a3b8 7%, var(--surface)); }
 .rankings-table tbody tr.rank-3 { --row-bg: color-mix(in srgb, #c26f32 7%, var(--surface)); }
 .rankings-table tbody tr:hover { --row-bg: color-mix(in srgb, var(--primary) 6%, var(--surface)); background: var(--row-bg); }
-.rankings-table tbody tr.highlighted-row { --row-bg: color-mix(in srgb, var(--hl-color, #f59e0b) 18%, var(--surface)); background: var(--row-bg); }
-.rankings-table tbody tr.highlighted-row:hover { --row-bg: color-mix(in srgb, var(--hl-color, #f59e0b) 25%, var(--surface)); background: var(--row-bg); }
+.rankings-table tbody tr.highlighted-row { --row-bg: color-mix(in srgb, var(--hl-color, #f59e0b) 18%, var(--surface)); background-color: var(--row-bg); }
+.rankings-table tbody tr.highlighted-row:hover { --row-bg: color-mix(in srgb, var(--hl-color, #f59e0b) 25%, var(--surface)); background-color: var(--row-bg); }
+.rankings-table tbody tr.highlighted-row td { background-color: var(--row-bg); }
 .rankings-table tbody tr.highlighted-row td:first-child { box-shadow: inset 4px 0 0 var(--hl-color, #f59e0b); }
 .player-name-cell { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; }
 .highlight-badge { display: inline-flex; align-items: center; padding: 0.14rem 0.48rem; border: 1px solid color-mix(in srgb, var(--hl-color, #f59e0b) 55%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--hl-color, #f59e0b) 20%, var(--surface)); color: var(--text); font-size: 0.66rem; font-weight: 750; line-height: 1.2; white-space: nowrap; }
-.hl-anim-glow { animation: hlGlow 2.4s ease-in-out infinite; }
-.hl-anim-shimmer .highlight-badge { background-image: linear-gradient(110deg, transparent 20%, rgb(255 255 255 / 45%) 50%, transparent 80%); background-size: 220% 100%; animation: hlShimmer 2.2s linear infinite; }
-.hl-anim-pulse .highlight-badge { animation: hlPulse 1.8s ease-in-out infinite; }
-.hl-anim-neon td { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 65%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 65%, transparent); }
-.hl-anim-neon td:first-child { box-shadow: inset 4px 0 0 var(--hl-color, #f59e0b), inset 0 1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 65%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 65%, transparent); }
-.hl-anim-neon .highlight-badge { animation: hlNeon 1.9s ease-in-out infinite; }
-.hl-anim-rainbow .highlight-badge { border-color: transparent; background: linear-gradient(120deg, #f59e0b, #10b981, #3b82f6, #ec4899, #f59e0b); background-size: 240% 240%; color: white; animation: hlRainbow 3.2s linear infinite; }
-.hl-anim-sparkle .highlight-badge { animation: hlSparkle 1.6s ease-in-out infinite; }
-@keyframes hlGlow {
-  0%, 100% { filter: brightness(1); }
-  50% { filter: brightness(1.09); }
+.rankings-table tbody tr.hl-anim-glow td,
+.highlight-preview-row.hl-anim-glow { animation: hlRowGlow 2.4s ease-in-out infinite; }
+.rankings-table tbody tr.hl-anim-shimmer td,
+.highlight-preview-row.hl-anim-shimmer {
+  background-color: var(--row-bg);
+  background-image: linear-gradient(110deg, transparent 22%, color-mix(in srgb, var(--hl-color, #f59e0b) 28%, white) 48%, rgb(255 255 255 / 32%) 52%, transparent 78%);
+  background-size: 260% 100%;
+  animation: hlRowShimmer 2.4s linear infinite;
 }
-@keyframes hlShimmer {
+.hl-anim-shimmer .highlight-badge { background-image: linear-gradient(110deg, transparent 20%, rgb(255 255 255 / 45%) 50%, transparent 80%); background-size: 220% 100%; animation: hlRowShimmer 2.2s linear infinite; }
+.rankings-table tbody tr.hl-anim-pulse td,
+.highlight-preview-row.hl-anim-pulse { animation: hlRowPulse 1.8s ease-in-out infinite; }
+.hl-anim-pulse .highlight-badge { animation: hlPulse 1.8s ease-in-out infinite; }
+.rankings-table tbody tr.hl-anim-neon td { animation: hlRowNeonCell 1.9s ease-in-out infinite; }
+.rankings-table tbody tr.hl-anim-neon td:first-child { animation: hlRowNeonFirst 1.9s ease-in-out infinite; }
+.highlight-preview-row.hl-anim-neon { animation: hlRowNeonPreview 1.9s ease-in-out infinite; }
+.hl-anim-neon .highlight-badge { animation: hlNeon 1.9s ease-in-out infinite; }
+.rankings-table tbody tr.hl-anim-rainbow td,
+.highlight-preview-row.hl-anim-rainbow {
+  background-color: var(--row-bg);
+  background-image: linear-gradient(115deg, color-mix(in srgb, #f59e0b 30%, var(--surface)), color-mix(in srgb, #10b981 30%, var(--surface)), color-mix(in srgb, #3b82f6 30%, var(--surface)), color-mix(in srgb, #ec4899 30%, var(--surface)), color-mix(in srgb, #8b5cf6 30%, var(--surface)), color-mix(in srgb, #f59e0b 30%, var(--surface)));
+  background-size: 320% 100%;
+  animation: hlRowRainbow 4s linear infinite;
+}
+.rankings-table tbody tr.hl-anim-rainbow td:first-child { animation: hlRowRainbow 4s linear infinite, hlRowRainbowCellBorder 4s linear infinite; }
+.highlight-preview-row.hl-anim-rainbow { animation: hlRowRainbow 4s linear infinite, hlRowRainbowBorder 4s linear infinite; }
+.hl-anim-rainbow .highlight-badge { border-color: transparent; background: linear-gradient(120deg, #f59e0b, #10b981, #3b82f6, #ec4899, #f59e0b); background-size: 240% 240%; color: white; animation: hlRowRainbow 3.2s linear infinite; }
+.rankings-table tbody tr.hl-anim-sparkle td,
+.highlight-preview-row.hl-anim-sparkle {
+  background-color: var(--row-bg);
+  background-image:
+    radial-gradient(circle at 18% 35%, rgb(255 255 255 / 55%) 0 2px, transparent 3px),
+    radial-gradient(circle at 52% 70%, color-mix(in srgb, var(--hl-color, #f59e0b) 75%, white) 0 2.5px, transparent 4px),
+    radial-gradient(circle at 82% 28%, rgb(255 255 255 / 50%) 0 2px, transparent 3px);
+  background-size: 160px 100%, 210px 100%, 140px 100%;
+  animation: hlRowSparkle 2.2s ease-in-out infinite;
+}
+.hl-anim-sparkle .highlight-badge { animation: hlSparkle 1.6s ease-in-out infinite; }
+@keyframes hlRowGlow {
+  0%, 100% { background-color: var(--row-bg); }
+  50% { background-color: color-mix(in srgb, var(--hl-color, #f59e0b) 34%, var(--surface)); }
+}
+@keyframes hlRowShimmer {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
+}
+@keyframes hlRowPulse {
+  0%, 100% { background-color: var(--row-bg); }
+  50% { background-color: color-mix(in srgb, var(--hl-color, #f59e0b) 36%, var(--surface)); }
 }
 @keyframes hlPulse {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.06); }
 }
+@keyframes hlRowNeonCell {
+  0%, 100% { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 55%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 55%, transparent); }
+  50% { box-shadow: inset 0 2px 0 var(--hl-color, #f59e0b), inset 0 -2px 0 var(--hl-color, #f59e0b), inset 0 0 14px color-mix(in srgb, var(--hl-color, #f59e0b) 30%, transparent); }
+}
+@keyframes hlRowNeonFirst {
+  0%, 100% { box-shadow: inset 4px 0 0 var(--hl-color, #f59e0b), inset 0 1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 55%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--hl-color, #f59e0b) 55%, transparent); }
+  50% { box-shadow: inset 5px 0 0 var(--hl-color, #f59e0b), inset 0 2px 0 var(--hl-color, #f59e0b), inset 0 -2px 0 var(--hl-color, #f59e0b), inset 0 0 14px color-mix(in srgb, var(--hl-color, #f59e0b) 30%, transparent); }
+}
+@keyframes hlRowNeonPreview {
+  0%, 100% { box-shadow: 0 0 6px color-mix(in srgb, var(--hl-color, #f59e0b) 45%, transparent); }
+  50% { box-shadow: 0 0 18px color-mix(in srgb, var(--hl-color, #f59e0b) 85%, transparent); }
+}
 @keyframes hlNeon {
   0%, 100% { box-shadow: 0 0 6px color-mix(in srgb, var(--hl-color, #f59e0b) 55%, transparent); }
   50% { box-shadow: 0 0 14px color-mix(in srgb, var(--hl-color, #f59e0b) 85%, transparent); }
 }
-@keyframes hlRainbow {
+@keyframes hlRowRainbow {
   0% { background-position: 0% 50%; }
   100% { background-position: 200% 50%; }
+}
+@keyframes hlRowRainbowCellBorder {
+  0%, 100% { box-shadow: inset 4px 0 0 #f59e0b; }
+  25% { box-shadow: inset 4px 0 0 #10b981; }
+  50% { box-shadow: inset 4px 0 0 #3b82f6; }
+  75% { box-shadow: inset 4px 0 0 #ec4899; }
+}
+@keyframes hlRowRainbowBorder {
+  0%, 100% { border-left-color: #f59e0b; }
+  25% { border-left-color: #10b981; }
+  50% { border-left-color: #3b82f6; }
+  75% { border-left-color: #ec4899; }
+}
+@keyframes hlRowSparkle {
+  0%, 100% { background-position: 0 0, 0 0, 0 0; background-color: var(--row-bg); }
+  50% { background-position: 28px -10px, -24px 10px, 18px 8px; background-color: color-mix(in srgb, var(--hl-color, #f59e0b) 28%, var(--surface)); }
 }
 @keyframes hlSparkle {
   0%, 100% { filter: drop-shadow(0 0 0 transparent); transform: translateY(0); }
@@ -405,7 +468,7 @@
 .color-swatches { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.2rem; }
 .color-swatch { width: 24px; height: 24px; padding: 0; border: 2px solid transparent; border-radius: 999px; cursor: pointer; }
 .color-swatch.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--surface); }
-.highlight-preview-row { padding: 0.6rem 0.75rem; border: 1px solid color-mix(in srgb, var(--hl-color, #f59e0b) 40%, var(--border)); border-left: 4px solid var(--hl-color, #f59e0b); border-radius: 10px; background: color-mix(in srgb, var(--hl-color, #f59e0b) 18%, var(--surface)); }
+.highlight-preview-row { --row-bg: color-mix(in srgb, var(--hl-color, #f59e0b) 18%, var(--surface)); padding: 0.6rem 0.75rem; border: 1px solid color-mix(in srgb, var(--hl-color, #f59e0b) 40%, var(--border)); border-left: 4px solid var(--hl-color, #f59e0b); border-radius: 10px; background-color: var(--row-bg); }
 .season-banner-field { gap: 0.55rem; }
 .season-banner-preview { max-width: 100%; max-height: 150px; border: 1px solid var(--border); border-radius: 10px; object-fit: cover; }
 .season-banner-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
@@ -615,7 +678,7 @@
   .react-app .rankings-table th:first-child,
   .react-app .rankings-table th:nth-child(2) { z-index: 4; background: var(--surface-hover); }
   .react-app .rankings-table td:first-child,
-  .react-app .rankings-table td:nth-child(2) { z-index: 2; background: var(--row-bg); }
+  .react-app .rankings-table td:nth-child(2) { z-index: 2; background-color: var(--row-bg); }
   .react-app .rankings-table .rank-badge { min-width: 1.5rem; height: 1.5rem; font-size: 0.75rem; }
   .react-app .rankings-table .form-indicator { gap: 0.18rem; }
   .react-app .rankings-table .form-dot { width: 1.2rem; height: 1.2rem; font-size: 0.62rem; }
@@ -663,10 +726,23 @@
 
 @media (prefers-reduced-motion: reduce) {
   .react-app .tab-content { animation: none; }
-  .hl-anim-glow,
+  .rankings-table tbody tr.hl-anim-glow td,
+  .highlight-preview-row.hl-anim-glow,
+  .rankings-table tbody tr.hl-anim-shimmer td,
+  .highlight-preview-row.hl-anim-shimmer,
   .hl-anim-shimmer .highlight-badge,
+  .rankings-table tbody tr.hl-anim-pulse td,
+  .highlight-preview-row.hl-anim-pulse,
   .hl-anim-pulse .highlight-badge,
+  .rankings-table tbody tr.hl-anim-neon td,
+  .rankings-table tbody tr.hl-anim-neon td:first-child,
+  .highlight-preview-row.hl-anim-neon,
   .hl-anim-neon .highlight-badge,
+  .rankings-table tbody tr.hl-anim-rainbow td,
+  .rankings-table tbody tr.hl-anim-rainbow td:first-child,
+  .highlight-preview-row.hl-anim-rainbow,
   .hl-anim-rainbow .highlight-badge,
+  .rankings-table tbody tr.hl-anim-sparkle td,
+  .highlight-preview-row.hl-anim-sparkle,
   .hl-anim-sparkle .highlight-badge { animation: none; }
 }

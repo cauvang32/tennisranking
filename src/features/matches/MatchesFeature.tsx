@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import type { Match, MatchInput, MatchType, Player } from '../../../shared/domain'
 import { api } from '../../api/client'
 import { ConfirmButton, Empty, Loading, PageHeader, Panel, errorMessage, formatDate } from '../../components/common'
 import { useApp } from '../../app/app-context'
 import { Icon } from '../../components/icons'
+import { buildPlayerIndex, localToday, parseMatchText, resolveParsedMatch, type ParsedDraft, type ParsedMatch } from './match-text-parser'
 
-const today = () => new Date().toISOString().slice(0, 10)
+const today = () => localToday()
 
 function blankMatch(seasonId = 0, playDate = today(), matchType: MatchType = 'duo'): MatchInput {
   return { seasonId, playDate, player1Id: 0, player2Id: null, player3Id: 0, player4Id: null, team1Score: 0, team2Score: 0, winningTeam: 1, matchType }
@@ -19,87 +20,6 @@ function winnerFromScores(team1Score: number, team2Score: number, fallback: 1 | 
   return team1Score === team2Score ? fallback : team1Score > team2Score ? 1 : 2
 }
 
-// Vietnamese accent-stripping: NFD decomposition drops the combining marks,
-// then we lowercase and strip anything that is not a-z0-9. (Mirrors the
-// pre-migration ACCENT_MAP-based normalizer but far shorter.)
-function normalizeName(value: string): string {
-  // Keep spaces so multi-word names stay splittable; drop other punctuation.
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, '')
-}
-
-// Word-level scoring used by mapTeamNameToPair: how well one normalized word
-// covers one normalized player name (exact/last/first/substring/prefix).
-function scoreWordAgainstPlayer(word: string, playerNorm: string): number {
-  if (word === playerNorm) return 10
-  const playerWords = playerNorm.split(/\s+/)
-  const last = playerWords[playerWords.length - 1]!
-  if (playerWords.length > 0 && word === last) return 10
-  if (playerWords.length > 0 && word === playerWords[0]!) return 7
-  if (playerNorm.includes(word)) return 7
-  if (last.startsWith(word)) return 5
-  if (word.startsWith(last)) return 5
-  return 0
-}
-
-function levenshtein(a: string, b: string): number {
-  const m = a.length; const n = b.length
-  if (!m) return n; if (!n) return m
-  let prev: number[] = Array.from({ length: n + 1 }, (_, i) => i)
-  for (let i = 1; i <= m; i++) {
-    const cur: number[] = new Array<number>(n + 1); cur[0] = i
-    for (let j = 1; j <= n; j++) {
-      cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
-    }
-    prev = cur
-  }
-  return prev[n] ?? 0
-}
-
-/**
- * Split an AI-returned *team* name into up to two individual players.
- * The AI prompt forces player2Name/player4Name to null, so for a 2v2 match the
- * model returns each side as one string (e.g. "Anh Tú & Dũng"). Score every
- * roster player against the team words, then pick the best disjoint pair (or a
- * single player if only one matches). Returns ids or nulls for unfilled slots.
- */
-function mapTeamNameToPair(teamName: string | null | undefined, players: { id: number; norm: string }[]): { p1: number | null; p2: number | null } {
-  const normalized = normalizeName(teamName || '').trim()
-  if (!normalized) return { p1: null, p2: null }
-  const words = normalized.split(/\s+/).filter(Boolean)
-  if (!words.length) return { p1: null, p2: null }
-  const candidates = players
-    .map(entry => ({ id: entry.id, score: words.reduce((sum, w) => sum + scoreWordAgainstPlayer(w, entry.norm), 0) }))
-    .filter(entry => entry.score > 0)
-  if (!candidates.length) return { p1: null, p2: null }
-  candidates.sort((a, b) => b.score - a.score)
-  // Single player covers all words → 1v1-ish result, leave partner empty.
-  const top = candidates[0]!
-  const coveredBy = (id: number) => {
-    const norm = players.find(entry => entry.id === id)!.norm
-    let covered = 0
-    for (const w of words) if (scoreWordAgainstPlayer(w, norm) > 0) covered++
-    return covered
-  }
-  if (candidates.length === 1 || coveredBy(top.id) === words.length && candidates.length <= 2) {
-    if (words.length === 1 && candidates.length <= 2) return { p1: top.id, p2: null }
-  }
-  let bestPair: { p1: number | null; p2: number | null } | null = null
-  let bestTotal = -1
-  for (let i = 0; i < candidates.length; i++) {
-    for (let j = i + 1; j < candidates.length; j++) {
-      const a = candidates[i]!, b = candidates[j]!
-      const normA = players.find(entry => entry.id === a.id)!.norm
-      const normB = players.find(entry => entry.id === b.id)!.norm
-      let covered = 0
-      for (const w of words) if (scoreWordAgainstPlayer(w, normA) > 0 || scoreWordAgainstPlayer(w, normB) > 0) covered++
-      const total = a.score + b.score + (covered === words.length ? 20 : 0)
-      if (total > bestTotal) { bestTotal = total; bestPair = { p1: a.id, p2: b.id } }
-    }
-  }
-  if (bestPair && bestTotal >= words.length * 3) return bestPair
-  return { p1: top.id, p2: null }
-}
-
 function validate(input: MatchInput): string | null {
   const ids = input.matchType === 'solo' ? [input.player1Id, input.player3Id] : [input.player1Id, input.player2Id, input.player3Id, input.player4Id]
   if (!input.seasonId || !input.playDate || ids.some(id => !id)) return 'Vui lòng nhập đầy đủ mùa giải, ngày và người chơi'
@@ -108,55 +28,56 @@ function validate(input: MatchInput): string | null {
   return null
 }
 
-interface ParsedMatch {
-  player1Name: string
-  player2Name?: string | null
-  player3Name: string
-  player4Name?: string | null
-  team1Score: number
-  team2Score: number
-  winningTeam: 1 | 2
-  matchType: MatchType
-}
-
-// Editable AI-parsed match card. After parsing, each row is a full MatchInput
-// pre-filled by fuzzyMatchPlayer; the user fixes players/score/winner/date
-// before confirming. (Restores the pre-migration editable preview.)
-function ParsedMatchCard({ match, players, onPatch, onRemove }: {
-  match: MatchInput; players: Player[];
-  onPatch: (patch: Partial<MatchInput>) => void; onRemove: () => void
+// Editable parsed match card (shared by text import and AI image import).
+function ParsedMatchCard({ match, players, seasonId, playDate, onPatch, onRemove }: {
+  match: ParsedDraft; players: Player[]; seasonId: number; playDate: string;
+  onPatch: (patch: Partial<ParsedDraft>) => void; onRemove: () => void
 }) {
   const name = (id: number | null) => players.find(p => p.id === id)?.name || ''
   const selectClass = 'select-field'
+  const cardIssue = validate({ ...match, seasonId, playDate })
   return (
     <div className="match-card parsed-match-card">
       <div className="match-card-header">
-        <span className="match-type-badge">{match.matchType === 'solo' ? '1v1' : '2v2'}</span>
+        <select
+          className="select-field match-type-select"
+          aria-label="Loại trận"
+          value={match.matchType}
+          onChange={e => {
+            const nextType = e.target.value as MatchType
+            onPatch(nextType === 'solo' ? { matchType: 'solo', player2Id: null, player4Id: null } : { matchType: 'duo' })
+          }}
+        >
+          <option value="duo">2v2</option>
+          <option value="solo">1v1</option>
+        </select>
         <button type="button" className="btn btn-sm btn-danger" onClick={onRemove} title="Xóa trận đấu này"><Icon name="close" size={14} /> Xóa</button>
       </div>
+      {match.rawLine && <p className="parsed-raw-line">{match.rawLine}</p>}
       <div className="match-teams">
         <div className="match-team match-team-1">
           <span className="match-team-label">Đội 1 · {name(match.player1Id)}{match.matchType === 'duo' ? ` + ${name(match.player2Id)}` : ''}</span>
           <div className="match-player-selects">
-            <select className={selectClass} value={match.player1Id || ''} onChange={e => onPatch({ player1Id: Number(e.target.value) || 0 })}><option value="">-- Chọn --</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-            {match.matchType === 'duo' && <select className={selectClass} value={match.player2Id || ''} onChange={e => onPatch({ player2Id: Number(e.target.value) || null })}><option value="">-- Chọn --</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
+            <select aria-label="Đội 1 - Người chơi 1" className={selectClass} value={match.player1Id || ''} onChange={e => onPatch({ player1Id: Number(e.target.value) || 0 })}><option value="">-- Chọn --</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+            {match.matchType === 'duo' && <select aria-label="Đội 1 - Người chơi 2" className={selectClass} value={match.player2Id || ''} onChange={e => onPatch({ player2Id: Number(e.target.value) || null })}><option value="">-- Chọn --</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
           </div>
         </div>
         <div className="match-score">
-          <input className="input-field score-field" type="number" min={0} aria-label="Tỷ số đội 1" value={match.team1Score} onChange={e => onPatch({ team1Score: Number(e.target.value), winningTeam: winnerFromScores(Number(e.target.value), match.team2Score, match.winningTeam) })} />
+          <input className="input-field score-field" type="number" inputMode="numeric" min={0} aria-label="Tỷ số đội 1" value={match.team1Score} onChange={e => onPatch({ team1Score: Number(e.target.value), winningTeam: winnerFromScores(Number(e.target.value), match.team2Score, match.winningTeam) })} />
           <span className="score-separator">:</span>
-          <input className="input-field score-field" type="number" min={0} aria-label="Tỷ số đội 2" value={match.team2Score} onChange={e => onPatch({ team2Score: Number(e.target.value), winningTeam: winnerFromScores(match.team1Score, Number(e.target.value), match.winningTeam) })} />
+          <input className="input-field score-field" type="number" inputMode="numeric" min={0} aria-label="Tỷ số đội 2" value={match.team2Score} onChange={e => onPatch({ team2Score: Number(e.target.value), winningTeam: winnerFromScores(match.team1Score, Number(e.target.value), match.winningTeam) })} />
         </div>
         <div className="match-team match-team-2">
           <span className="match-team-label">Đội 2 · {name(match.player3Id)}{match.matchType === 'duo' ? ` + ${name(match.player4Id)}` : ''}</span>
           <div className="match-player-selects">
-            <select className={selectClass} value={match.player3Id || ''} onChange={e => onPatch({ player3Id: Number(e.target.value) || 0 })}><option value="">-- Chọn --</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-            {match.matchType === 'duo' && <select className={selectClass} value={match.player4Id || ''} onChange={e => onPatch({ player4Id: Number(e.target.value) || null })}><option value="">-- Chọn --</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
+            <select aria-label="Đội 2 - Người chơi 1" className={selectClass} value={match.player3Id || ''} onChange={e => onPatch({ player3Id: Number(e.target.value) || 0 })}><option value="">-- Chọn --</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+            {match.matchType === 'duo' && <select aria-label="Đội 2 - Người chơi 2" className={selectClass} value={match.player4Id || ''} onChange={e => onPatch({ player4Id: Number(e.target.value) || null })}><option value="">-- Chọn --</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
           </div>
         </div>
       </div>
+      {cardIssue && <p className="parsed-card-warning">{cardIssue}</p>}
       <div className="match-footer">
-        <select className="select-field match-winner-select" value={match.winningTeam} onChange={e => onPatch({ winningTeam: Number(e.target.value) as 1 | 2 })}><option value={1}>Đội 1 thắng</option><option value={2}>Đội 2 thắng</option></select>
+        <select aria-label="Đội thắng" className="select-field match-winner-select" value={match.winningTeam} onChange={e => onPatch({ winningTeam: Number(e.target.value) as 1 | 2 })}><option value={1}>Đội 1 thắng</option><option value={2}>Đội 2 thắng</option></select>
       </div>
     </div>
   )
@@ -174,11 +95,15 @@ export function MatchesFeature() {
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [busy, setBusy] = useState(false)
   const [batch, setBatch] = useState<MatchInput[]>([])
-  const [parsed, setParsed] = useState<MatchInput[]>([])
+  const [parsed, setParsed] = useState<ParsedDraft[]>([])
   const [parsing, setParsing] = useState(false)
   // Shared season/date for the whole parsed batch — one change syncs every card.
   const [parsedSeasonId, setParsedSeasonId] = useState(0)
   const [parsedDate, setParsedDate] = useState('')
+  const [parsedSource, setParsedSource] = useState<'text' | 'image' | null>(null)
+  const [rawText, setRawText] = useState('')
+  const [skippedLines, setSkippedLines] = useState<string[]>([])
+  const reviewPanelRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!form.seasonId) { setEligiblePlayers(app.players); return }
@@ -240,6 +165,30 @@ export function MatchesFeature() {
     } catch (error) { app.notify(errorMessage(error), 'error') } finally { setBusy(false) }
   }
 
+  const playerIndex = useMemo(() => buildPlayerIndex(app.players), [app.players])
+
+  const handleParseText = () => {
+    const result = parseMatchText(rawText, playerIndex)
+    setSkippedLines(result.skippedLines)
+    if (!result.matches.length) {
+      app.notify('Không nhận diện được trận nào — hãy kiểm tra lại định dạng văn bản.', 'error')
+      return
+    }
+    const nextSeasonId = activeSeason?.id || 0
+    const nextDate = today()
+    setParsedSeasonId(nextSeasonId)
+    setParsedDate(nextDate)
+    setParsedSource('text')
+    setParsed(result.matches.map(item => resolveParsedMatch(item, playerIndex, nextSeasonId, nextDate)))
+    requestAnimationFrame(() => reviewPanelRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }))
+    app.notify(
+      result.skippedLines.length > 0
+        ? `Đã phân tích ${result.matches.length} trận (bỏ qua ${result.skippedLines.length} dòng chưa khớp)`
+        : `Đã phân tích ${result.matches.length} trận`,
+      'success'
+    )
+  }
+
   const handleScreenshot = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
@@ -247,92 +196,49 @@ export function MatchesFeature() {
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(file) })
       const result = await api.mutate<{ matches: ParsedMatch[] }>('/matches/parse-image', 'POST', { imageBase64: dataUrl.split(',')[1], mimeType: file.type })
-      // Auto-default the whole batch: latest active season + latest play date.
-      setParsedSeasonId(activeSeason?.id || 0)
+      const nextSeasonId = activeSeason?.id || 0
+      setSkippedLines([])
+      setParsedSeasonId(nextSeasonId)
       setParsedDate(defaultDate)
-      // Pre-fill each AI-parsed row into an editable match, fuzzy-resolving
-      // players against the existing roster. player2/4 are optional for duo.
-      setParsed((result.matches || []).map(item => {
-        // For 2v2 the AI returns each side as ONE team string (the prompt forces
-        // player2Name/player4Name to null), so split it into two players;
-        // solo/duo rows with explicit 4 names use the per-slot matcher.
-        const hasExplicitPartner = Boolean(item.player2Name || item.player4Name)
-        const side1 = hasExplicitPartner
-          ? { p1: findPlayer(item.player1Name), p2: item.player2Name ? (findPlayer(item.player2Name) || null) : null }
-          : mapTeamNameToPair(item.player1Name, playerIndex)
-        const side2 = hasExplicitPartner
-          ? { p1: findPlayer(item.player3Name), p2: item.player4Name ? (findPlayer(item.player4Name) || null) : null }
-          : mapTeamNameToPair(item.player3Name, playerIndex)
-        return {
-          ...blankMatch(activeSeason?.id, defaultDate, item.matchType),
-          player1Id: side1.p1 || 0, player2Id: item.matchType === 'duo' ? side1.p2 : null,
-          player3Id: side2.p1 || 0, player4Id: item.matchType === 'duo' ? side2.p2 : null,
-          team1Score: item.team1Score, team2Score: item.team2Score, winningTeam: item.winningTeam
-        }
-      }))
+      setParsedSource('image')
+      setParsed((result.matches || []).map(item => resolveParsedMatch(item, playerIndex, nextSeasonId, defaultDate)))
       app.notify(`Đã trích xuất ${result.matches?.length || 0} trận`, 'success')
     } catch (error) { app.notify(errorMessage(error), 'error') } finally { setParsing(false); event.target.value = '' }
   }
 
-  // Fuzzy player resolution for AI-parsed names. The AI often returns a name
-  // that is not byte-identical to the stored player (accents, nickname, extra
-  // words), so we match progressively: exact → substring → last/first word →
-  // Levenshtein ≤ 3. This restores the pre-migration behavior of finding
-  // existing players instead of silently dropping the match.
-  const playerIndex = useMemo(
-    () => app.players.map(player => ({ id: player.id, name: player.name, norm: normalizeName(player.name) })),
-    [app.players]
-  )
-  const fuzzyMatchPlayer = (name?: string | null): number => {
-    const target = normalizeName(name || '').trim()
-    if (!target) return 0
-    const exact = playerIndex.find(entry => entry.norm === target)
-    if (exact) return exact.id
-    const substring = playerIndex.find(entry => entry.norm.includes(target) || target.includes(entry.norm))
-    if (substring) return substring.id
-    const words = target.split(/\s+/)
-    const wordMatch = (pred: (word: string) => boolean) => playerIndex.find(entry => entry.norm.split(/\s+/).some(pred))
-    if (words.length >= 2) {
-      const last = words[words.length - 1]!
-      const nick = wordMatch(w => w === last || last.startsWith(w) || w.startsWith(last))
-      if (nick) return nick.id
-    }
-    const first = words[0]!
-    const firstHit = wordMatch(w => w === first || first.startsWith(w) || w.startsWith(first))
-    if (firstHit) return firstHit.id
-    if (words.length > 3 || target.length <= 20) {
-      let best = Infinity; let bestId = 0
-      for (const entry of playerIndex) {
-        const d = levenshtein(target, entry.norm)
-        if (d < best && d <= 3) { best = d; bestId = entry.id }
-      }
-      if (bestId) return bestId
-    }
-    return 0
-  }
-  const findPlayer = fuzzyMatchPlayer
-  // `parsed` holds the editable matches (pre-filled by fuzzyMatchPlayer above).
-  const updateParsed = (index: number, patch: Partial<MatchInput>) => setParsed(items => items.map((item, i) => i === index ? { ...item, ...patch } : item))
+  // `parsed` holds editable matches from text or image import.
+  const updateParsed = (index: number, patch: Partial<ParsedDraft>) => setParsed(items => items.map((item, i) => i === index ? { ...item, ...patch } : item))
   const removeParsed = (index: number) => setParsed(items => items.filter((_, i) => i !== index))
   const confirmParsed = async () => {
     if (!parsed.length) return
     // The shared season/date are the single source of truth for the batch —
     // they apply to every match so the whole batch stays in sync.
-    const filled = parsed.map(match => ({ ...match, seasonId: parsedSeasonId, playDate: parsedDate }))
+    const filled = parsed.map(({ rawLine: _raw, ...match }) => ({ ...match, seasonId: parsedSeasonId, playDate: parsedDate }))
     const valid = filled.filter(match => !validate(match))
     const skipped = parsed.length - valid.length
     if (!valid.length) { app.notify('Không có trận nào hợp lệ — hãy kiểm tra mùa giải, ngày và người chơi trong từng thẻ.', 'error'); return }
     setBusy(true)
     try {
       await api.mutate('/matches/bulk-create', 'POST', { matches: valid })
+      const savedFromText = parsedSource === 'text'
       setParsed([])
+      if (savedFromText) setRawText('')
+      setSkippedLines([])
+      setParsedSource(null)
       await app.reload()
-      app.notify(skipped > 0 ? `Đã ghi nhận ${valid.length} trận, bỏ qua ${skipped} trận chưa hợp lệ` : 'Đã ghi nhận kết quả từ ảnh', skipped ? 'info' : 'success')
+      setHistoryDate(parsedDate)
+      setHistory(await api.matchesByDate(parsedDate))
+      app.notify(
+        skipped > 0
+          ? `Đã áp dụng ${valid.length} trận, bỏ qua ${skipped} trận chưa hợp lệ`
+          : `Đã áp dụng ${valid.length} trận đấu`,
+        skipped ? 'info' : 'success'
+      )
     } catch (error) { app.notify(errorMessage(error), 'error') } finally { setBusy(false) }
   }
 
   return <section className="tab-content active">
-    <PageHeader icon="tennis" title="Quản lý trận đấu" subtitle="Ghi nhận 1v1, 2v2, theo lô hoặc từ ảnh" />
+    <PageHeader icon="tennis" title="Quản lý trận đấu" subtitle="Ghi nhận 1v1, 2v2, từ văn bản hoặc từ ảnh" />
     {app.canEdit && <Panel className="match-entry-panel" title={editingId ? `Chỉnh sửa trận #${editingId}` : 'Ghi nhận trận đấu'}>
       <form onSubmit={submit} className="match-entry-form">
         <div className="match-meta-grid">
@@ -348,7 +254,52 @@ export function MatchesFeature() {
         <div className="react-form-actions"><button className="btn btn-primary" disabled={busy}>{editingId ? 'Lưu thay đổi' : 'Ghi nhận'}</button>{!editingId && <button type="button" className="btn btn-secondary" onClick={addBatch}><Icon name="plus" /> Thêm vào lô</button>}{editingId && <button type="button" className="btn btn-secondary" onClick={() => { setEditingId(undefined); setForm(blankMatch(activeSeason?.id, defaultDate)) }}>Hủy sửa</button>}</div>
       </form>
       {batch.length > 0 && <div className="batch-panel"><div className="subsection-heading"><h4>Lô chờ gửi</h4><span className="count-badge">{batch.length}</span></div>{batch.map((item, index) => <div className="batch-row" key={index}><span>{item.playDate} · {item.matchType === 'solo' ? '1v1' : '2v2'} · {item.team1Score}-{item.team2Score}</span><button type="button" className="btn btn-sm btn-danger" onClick={() => setBatch(rows => rows.filter((_, i) => i !== index))}><Icon name="trash" size={14} /> Xóa</button></div>)}<button type="button" className="btn btn-primary" disabled={busy} onClick={() => void submitBatch()}>Gửi toàn bộ</button></div>}
-      <details className="image-import"><summary><Icon name="image" /> Nhập kết quả từ ảnh</summary><div className="image-import-body"><p>Chọn ảnh PNG, JPEG hoặc WebP có danh sách kết quả rõ ràng.</p><label className="btn btn-secondary file-button"><Icon name="upload" /> {parsing ? 'Đang phân tích…' : 'Chọn ảnh kết quả'}<input hidden type="file" accept="image/png,image/jpeg,image/webp" disabled={parsing} onChange={handleScreenshot} /></label>{parsed.length > 0 && <><div className="match-meta-grid parsed-batch-meta"><label className="form-group">Mùa giải (áp dụng cả lô)<select className="select-field" value={parsedSeasonId} onChange={e => setParsedSeasonId(Number(e.target.value))}><option value="">-- Chọn --</option>{app.seasons.filter(s => s.is_active || s.id === parsedSeasonId).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label><label className="form-group">Ngày thi đấu (áp dụng cả lô)<input className="input-field" type="date" value={parsedDate} onChange={e => setParsedDate(e.target.value)} /></label></div><div className="match-cards-container">{parsed.map((item, index) => <ParsedMatchCard key={index} match={item} players={app.players} onPatch={patch => updateParsed(index, patch)} onRemove={() => removeParsed(index)} />)}</div><div className="react-form-actions"><button type="button" className="btn btn-primary" disabled={busy} onClick={() => void confirmParsed()}>Xác nhận tất cả ({parsed.length})</button><button type="button" className="btn btn-secondary" onClick={() => { setParsed([]); setParsedSeasonId(0); setParsedDate('') }}>Hủy</button></div></>}</div></details>
+      <details className="text-import">
+        <summary><Icon name="edit" /> Nhập nhanh từ văn bản (không dùng AI)</summary>
+        <div className="text-import-body">
+          <p>Dán kết quả từng dòng theo mẫu như ảnh (ví dụ: <code>Hưng Tâm 4-2 Quân Tiến</code>, <code>Hưng + Tâm 4-2 Quân + Tiến</code>, hoặc <code>Ngọc Hải vs Mạnh Tiến 6-4</code>). Mặc định lưu theo ngày hôm nay.</p>
+          <textarea
+            aria-label="Danh sách kết quả trận đấu"
+            rows={5}
+            autoCorrect="off"
+            autoCapitalize="sentences"
+            spellCheck={false}
+            placeholder={'Hưng Tâm 4-2 Quân Tiến\nĐức + Tâm 4-0 Dũng + Tú\nNgọc Hải vs Mạnh Tiến 6-4'}
+            value={rawText}
+            onChange={e => setRawText(e.target.value)}
+          />
+          <div className="react-form-actions">
+            <button type="button" className="btn btn-secondary" disabled={!rawText.trim() || busy} onClick={handleParseText}>
+              <Icon name="check" size={16} /> Phân tích
+            </button>
+            {rawText && (
+              <button type="button" className="btn btn-ghost" onClick={() => { setRawText(''); setSkippedLines([]) }}>
+                Xóa chữ
+              </button>
+            )}
+          </div>
+          {skippedLines.length > 0 && (
+            <div className="parsed-skipped-warning" role="status">
+              <strong>Không đọc được {skippedLines.length} dòng:</strong>
+              <ul>{skippedLines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+            </div>
+          )}
+        </div>
+      </details>
+      <details className="image-import"><summary><Icon name="image" /> Nhập kết quả từ ảnh</summary><div className="image-import-body"><p>Chọn ảnh PNG, JPEG hoặc WebP có danh sách kết quả rõ ràng.</p><label className="btn btn-secondary file-button"><Icon name="upload" /> {parsing ? 'Đang phân tích…' : 'Chọn ảnh kết quả'}<input hidden type="file" accept="image/png,image/jpeg,image/webp" disabled={parsing} onChange={handleScreenshot} /></label></div></details>
+      {parsed.length > 0 && (
+        <div className="parsed-review-panel" ref={reviewPanelRef}>
+          <div className="match-meta-grid parsed-batch-meta">
+            <label className="form-group">Mùa giải (áp dụng cả lô)<select className="select-field" value={parsedSeasonId} onChange={e => setParsedSeasonId(Number(e.target.value))}><option value="">-- Chọn --</option>{app.seasons.filter(s => s.is_active || s.id === parsedSeasonId).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+            <label className="form-group">Ngày thi đấu (áp dụng cả lô)<input className="input-field" type="date" value={parsedDate} onChange={e => setParsedDate(e.target.value)} /></label>
+          </div>
+          <div className="match-cards-container">{parsed.map((item, index) => <ParsedMatchCard key={index} match={item} players={app.players} seasonId={parsedSeasonId} playDate={parsedDate} onPatch={patch => updateParsed(index, patch)} onRemove={() => removeParsed(index)} />)}</div>
+          <div className="react-form-actions parsed-review-actions">
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void confirmParsed()}>Áp dụng tất cả ({parsed.length})</button>
+            <button type="button" className="btn btn-secondary" onClick={() => { setParsed([]); setParsedSeasonId(0); setParsedDate(''); setParsedSource(null) }}>Hủy</button>
+          </div>
+        </div>
+      )}
     </Panel>}
 
     <Panel title="Lịch sử trận đấu" actions={<label className="compact-select">Ngày<select value={historyDate} onChange={e => setHistoryDate(e.target.value)}>{app.data?.playDates.map(date => <option key={date} value={date}>{date}</option>)}</select></label>}>

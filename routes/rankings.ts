@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { param } from 'express-validator'
 import config from '../config/env.js'
 import { asyncHandler } from '../utils/async-handler.js'
+import { ID_RANGE, DATE_ONLY_MESSAGE, isCalendarDay } from '../utils/param-validators.js'
 
 export const createRankingRouter = ({ db, checkAuth, rankingsCache, handleValidationErrors }) => {
   const router = Router()
@@ -21,7 +22,7 @@ export const createRankingRouter = ({ db, checkAuth, rankingsCache, handleValida
   }))
 
   router.get('/season/:seasonId', checkAuth, [
-    param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')
+    param('seasonId').isInt(ID_RANGE).withMessage('Invalid season ID')
   ], handleValidationErrors, asyncHandler(async (req, res) => {
     const seasonId = parseInt(String(req.params.seasonId))
     const cacheKey = `rankings:season:${seasonId}`
@@ -38,7 +39,7 @@ export const createRankingRouter = ({ db, checkAuth, rankingsCache, handleValida
   }))
 
   router.get('/date/:date', checkAuth, [
-    param('date').isISO8601().withMessage('Valid date required (YYYY-MM-DD)')
+    param('date').custom(isCalendarDay).withMessage(DATE_ONLY_MESSAGE)
   ], handleValidationErrors, asyncHandler(async (req, res) => {
     const { date } = req.params
     const cacheKey = `rankings:date:${date}`

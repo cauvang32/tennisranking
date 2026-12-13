@@ -280,9 +280,10 @@ export class CupsMethods extends DatabaseCore {
 
       const result = await client.query(`
         UPDATE cup_matches
-        SET team1_score = $1, team2_score = $2, status = 'completed', updated_at = NOW()
+        SET team1_score = $1, team2_score = $2, updated_at = NOW()
         WHERE id = $3 AND cup_id = $4
-        RETURNING id, team1_participant_id, team2_participant_id, winner_participant_id, round_number
+        RETURNING id, team1_participant_id, team2_participant_id, winner_participant_id,
+                  round_number, status
       `, [team1Score, team2Score, matchId, cupId])
 
       if (result.rows.length === 0) {
@@ -295,18 +296,43 @@ export class CupsMethods extends DatabaseCore {
       if (team1Score > team2Score) winnerId = match.team1_participant_id
       else if (team2Score > team1Score) winnerId = match.team2_participant_id
 
+      // A knockout bracket has no draw: an equal score produces no winner, and
+      // marking such a match 'completed' used to dead-lock the cup. Every match
+      // in the round then looked finished so advanceRound() fired, but it found
+      // zero winners and answered "No winners found in round N, cannot advance
+      // to next round", and re-submitting the same scores was a no-op. Only a
+      // match that actually produced a winner may leave the round playable.
+      if (winnerId && match.status !== 'completed') {
+        await client.query(`
+          UPDATE cup_matches SET status = 'completed' WHERE id = $1
+        `, [matchId])
+      }
+
       if (winnerId) {
         // Just record the winner — do NOT cascade to next round.
         // Winner advancement happens via advanceRound() with shuffle.
         await client.query(`
           UPDATE cup_matches SET winner_participant_id = $1 WHERE id = $2
         `, [winnerId, matchId])
+      } else {
+        // Tied score: drop any winner recorded by an earlier submission so the
+        // bracket cannot advance a team that lost the replacement score.
+        await client.query(`
+          UPDATE cup_matches
+          SET winner_participant_id = NULL, status = 'in_progress'
+          WHERE id = $1
+        `, [matchId])
       }
 
       // Check if all matches in this round are now completed — signal to frontend
-      // that the round is ready for advancement.
+      // that the round is ready for advancement. A 'completed' row with no winner
+      // is counted as pending: advanceRound() cannot use it, so telling the UI the
+      // round is ready would only invite the click that dead-locks the cup.
       const roundCheck = await client.query(`
-        SELECT COUNT(*) FILTER (WHERE status IN ('scheduled', 'in_progress')) AS pending
+        SELECT COUNT(*) FILTER (
+          WHERE status IN ('scheduled', 'in_progress')
+             OR (status = 'completed' AND winner_participant_id IS NULL)
+        ) AS pending
         FROM cup_matches WHERE cup_id = $1 AND round_number = $2
       `, [cupId, match.round_number])
       const roundComplete = parseInt(roundCheck.rows[0].pending, 10) === 0

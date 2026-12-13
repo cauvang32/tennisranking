@@ -199,13 +199,11 @@ export const apiLimiter = createProxyAwareRateLimiter({
   message: { error: 'Too many API requests from this IP, please try again later.' }
 })
 
-export const authLimiter = createProxyAwareRateLimiter({
-  windowMs: wm, limit: 5, storePrefix: 'auth', essential: true,
-  message: { error: 'Too many login attempts from this IP, please try again later.' }
-})
-
 // Dedicated login brute-force limiter: 10 requests per 5 minutes, per IP.
 // Compensates for the CSRF bypass on the login endpoint.
+// (An earlier `authLimiter` — 5 per window, attached to nothing — was removed:
+// a limiter that guards nothing is a false sense of safety, and this one already
+// covers the path more strictly.)
 export const loginLimiter = createProxyAwareRateLimiter({
   windowMs: 5 * 60 * 1000, limit: 10, storePrefix: 'login', essential: true,
   message: { error: 'Too many login attempts. Please wait before trying again.' }
@@ -256,6 +254,14 @@ export const deleteLimiter = createProxyAwareRateLimiter({
 export const createLimiter = createProxyAwareRateLimiter({
   windowMs: wm, limit: 200, storePrefix: 'create',
   message: { error: 'Too many create requests from this IP, please try again later.' }
+})
+
+// Edits are the same class of write as creates — they recompute rankings and
+// fire push notifications — yet PUT /api/matches/:id carried no limiter at all
+// while POST /api/matches and DELETE both did.
+export const updateLimiter = createProxyAwareRateLimiter({
+  windowMs: wm, limit: 200, storePrefix: 'update',
+  message: { error: 'Too many update requests from this IP, please try again later.' }
 })
 
 export const exportLimiter = createProxyAwareRateLimiter({

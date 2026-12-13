@@ -3,6 +3,7 @@ import { body, param } from 'express-validator'
 import bcrypt from 'bcrypt'
 import config from '../config/env.js'
 import { asyncHandler } from '../utils/async-handler.js'
+import { ID_RANGE } from '../utils/param-validators.js'
 
 export const createAuthRouter = ({
   db,
@@ -37,7 +38,7 @@ export const createAuthRouter = ({
     '/users/:id',
     authenticateToken,
     requireAdmin,
-    [param('id').isInt().withMessage('Invalid user ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid user ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const userId = parseInt(String(req.params.id))
@@ -138,7 +139,7 @@ export const createAuthRouter = ({
     authenticateToken,
     requireAdmin,
     [
-      param('id').isInt().withMessage('Invalid user ID'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid user ID'),
       body('email')
         .optional({ nullable: true, checkFalsy: true })
         .isEmail()
@@ -219,7 +220,7 @@ export const createAuthRouter = ({
     authenticateToken,
     requireAdmin,
     [
-      param('id').isInt().withMessage('Invalid user ID'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid user ID'),
       body('password')
         .isLength({ min: 12 })
         .withMessage('Password must be at least 12 characters')
@@ -252,7 +253,7 @@ export const createAuthRouter = ({
     '/users/:id',
     authenticateToken,
     requireAdmin,
-    [param('id').isInt().withMessage('Invalid user ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid user ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const userId = parseInt(String(req.params.id))

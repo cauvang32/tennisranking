@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { body, param } from 'express-validator'
 import config from '../config/env.js'
 import { asyncHandler } from '../utils/async-handler.js'
+import { ID_RANGE } from '../utils/param-validators.js'
 
 export const createPlayerRouter = ({
   db,
@@ -62,10 +63,26 @@ export const createPlayerRouter = ({
     authenticateToken,
     requireAdmin,
     conditionalRateLimit(deleteLimiter),
-    [param('id').isInt().withMessage('Invalid player ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid player ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const playerId = parseInt(String(req.params.id))
+      // Removing a player cascades to every match they ever played
+      // (databases/postgresql/players.ts), so this is a history edit, not a
+      // roster edit. The admin UI asks first; every other caller (curl, scripts,
+      // a mistyped id) previously got the same one-shot delete. Same contract as
+      // confirmClear on /clear-all-data and confirmRestore on /restore-file.
+      const confirmed = [req.query?.confirmDelete, req.body?.confirmDelete]
+        .some(value => value === 'true' || value === true)
+      if (!confirmed) {
+        res.status(409).json({
+          success: false,
+          requiresConfirmation: true,
+          error: 'Xóa người chơi sẽ xóa luôn toàn bộ lịch sử thi đấu của người này',
+          message: 'Gửi lại với confirmDelete=true để xác nhận xóa vĩnh viễn.'
+        })
+        return
+      }
       await db.removePlayer(playerId)
       try { await rankingsCache.invalidateOnPlayerChange() } catch (err) {
         console.error('Cache invalidation failed after player delete:', err.message)

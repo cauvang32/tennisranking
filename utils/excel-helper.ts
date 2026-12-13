@@ -179,13 +179,41 @@ export const processRankingsData = (rankings) => {
 }
 
 /**
- * Truncate sheet name to Excel's 31 character limit
- * @param {string} name - Sheet name
- * @returns {string} Truncated name
+ * Sanitize and truncate a sheet name for Excel.
+ *
+ * Two independent rules matter here, and only the second was implemented:
+ * the name must fit 31 characters, and it may not contain `: \ / ? * [ ]` nor
+ * start or end with an apostrophe. Truncating alone left season rows that
+ * predate the current name pattern able to produce a workbook the writer
+ * rejects (or Excel refuses to open). The export runs after the data has
+ * already been streamed elsewhere, so an operator renaming a season should
+ * never be able to break the download.
  */
-const truncateSheetName = (name) => {
-  if (name.length <= 31) return name
-  return name.substring(0, 28) + '...'
+const EXCEL_ILLEGAL_SHEET_CHARS = /[:\\/?*[\]]/g
+
+export const sanitizeSheetName = (name) => {
+  let safe = String(name ?? '')
+    .replace(EXCEL_ILLEGAL_SHEET_CHARS, ' ')
+    .replace(/^'+|'+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!safe) safe = 'Sheet'
+  return safe.length <= 31 ? safe : safe.substring(0, 28) + '...'
+}
+
+// Two seasons named "2024" and "2024/2025" collapse to one name once the illegal
+// character is replaced, and a workbook cannot hold duplicate sheets.
+export const uniqueSheetNames = (names) => {
+  const used = new Set()
+  return names.map(raw => {
+    let name = raw
+    for (let n = 1; used.has(name); n++) {
+      const suffix = ` ${n}`
+      name = `${raw.substring(0, 31 - suffix.length)}${suffix}`
+    }
+    used.add(name)
+    return name
+  })
 }
 
 /**
@@ -195,7 +223,7 @@ const truncateSheetName = (name) => {
  */
 export const writeExcelBuffer = async (sheets) => {
   const sheetData = sheets.map(sheet => buildSheetData(sheet.data, sheet.columns))
-  const sheetNames = sheets.map(sheet => truncateSheetName(sheet.name))
+  const sheetNames = uniqueSheetNames(sheets.map(sheet => sanitizeSheetName(sheet.name)))
   const columnWidths = sheets.map(sheet => createColumnWidths(sheet.columns))
 
   const workbook = sheetData.map((data, index) => ({

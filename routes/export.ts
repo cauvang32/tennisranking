@@ -1,5 +1,7 @@
 import { Router } from 'express'
+import { param } from 'express-validator'
 import { asyncHandler } from '../utils/async-handler.js'
+import { ID_RANGE, DATE_ONLY_MESSAGE, isCalendarDay, rejectInvalidParams } from '../utils/param-validators.js'
 import {
   createDateExportBuffer,
   createSeasonExportBuffer,
@@ -46,7 +48,12 @@ export const createExportRouter = ({
   }))
 
   // Export by date (small dataset — non-streamed is fine)
-  router.get('/date/:date', authenticateToken, requireEditor, conditionalRateLimit(exportLimiter), asyncHandler(async (req, res) => {
+  // The date reaches a `::date` cast and the workbook sheet name, so it is
+  // checked as a real calendar day rather than sanitized after the fact.
+  router.get('/date/:date', authenticateToken, requireEditor, conditionalRateLimit(exportLimiter),
+    [param('date').custom(isCalendarDay).withMessage(DATE_ONLY_MESSAGE)],
+    rejectInvalidParams,
+    asyncHandler(async (req, res) => {
     const date = String(req.params.date)
     
     const [rankings, matches] = await Promise.all([
@@ -64,12 +71,13 @@ export const createExportRouter = ({
   }))
 
   // Export by season (bounded by season — non-streamed is fine)
-  router.get('/season/:seasonId', authenticateToken, requireEditor, conditionalRateLimit(exportLimiter), asyncHandler(async (req, res) => {
+  // `/^\d+$/` alone accepted any digit string, so /export/season/99999999999 came
+  // back as a Postgres "value out of range for type integer" 500.
+  router.get('/season/:seasonId', authenticateToken, requireEditor, conditionalRateLimit(exportLimiter),
+    [param('seasonId').isInt(ID_RANGE).withMessage('Invalid season ID')],
+    rejectInvalidParams,
+    asyncHandler(async (req, res) => {
     const seasonId = String(req.params.seasonId)
-    
-    if (!/^\d+$/.test(seasonId)) {
-      return res.status(400).json({ error: 'Invalid season ID' })
-    }
     
     const [season, rankings, matches] = await Promise.all([
       db.getSeasonById(seasonId),

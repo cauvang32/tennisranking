@@ -34,8 +34,8 @@ export function PlayersFeature() {
     {players.length === 0 ? <Empty>{query ? 'Không tìm thấy người chơi phù hợp' : 'Chưa có người chơi'}</Empty> : <div className="table-container responsive-table players-table"><table><thead><tr><th>Người chơi</th><th>ID</th><th>Ngày tạo</th>{app.isAdmin && <th className="col-actions">Thao tác</th>}</tr></thead><tbody>{players.map(player => <tr key={player.id}>
       <td data-label="Người chơi"><div className="player-cell"><span className="player-avatar">{player.name.slice(0, 1).toLocaleUpperCase('vi')}</span><strong>{player.name}</strong></div></td>
       <td data-label="ID"><span className="id-badge">#{player.id}</span></td><td data-label="Ngày tạo">{formatDate(player.created_at)}</td>
-      {app.isAdmin && <td data-label="Thao tác"><ConfirmButton message={`Xóa ${player.name}? Các dữ liệu liên quan có thể bị ảnh hưởng.`} onConfirm={async () => {
-        try { await api.mutate(`/players/${player.id}`, 'DELETE'); await app.reload(); app.notify('Đã xóa người chơi', 'success') } catch (error) { app.notify(errorMessage(error), 'error') }
+      {app.isAdmin && <td data-label="Thao tác"><ConfirmButton message={`Xóa ${player.name}? Mọi trận đấu người này từng tham gia sẽ bị xóa vĩnh viễn và bảng xếp hạng thay đổi.`} onConfirm={async () => {
+        try { await api.mutate(`/players/${player.id}`, 'DELETE', { confirmDelete: true }); await app.reload(); app.notify('Đã xóa người chơi', 'success') } catch (error) { app.notify(errorMessage(error), 'error') }
       }}><Icon name="trash" size={14} /> Xóa</ConfirmButton></td>}
     </tr>)}</tbody></table></div>}
   </section>

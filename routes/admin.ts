@@ -51,7 +51,7 @@ export const createAdminRouter = (routeCtx) => {
     authenticateToken, requireAdmin, smartApiLimiter,
     [
       query('limit').optional().isInt({ min: 1, max: 10000 }),
-      query('offset').optional().isInt({ min: 0 }),
+      query('offset').optional().isInt({ min: 0, max: 2147483647 }),
       query('ip').optional().isIP(),
       query('user').optional().trim().escape().isLength({ max: 100 }),
       query('path').optional().trim().isLength({ max: 500 })

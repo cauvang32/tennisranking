@@ -37,8 +37,8 @@ import { createCompressionMiddleware } from './middleware/compression.js'
 import {
   applyGlobalRateLimiting, logRateLimitConfig, disconnectRateLimitRedis,
   initRateLimitRedis,
-  authLimiter, refreshLimiter, initLimiter, smartApiLimiter, conditionalRateLimit,
-  createLimiter, deleteLimiter, exportLimiter, criticalLimiter, loginLimiter, deviceRegisterLimiter, cspReportLimiter
+  refreshLimiter, initLimiter, smartApiLimiter, conditionalRateLimit,
+  createLimiter, updateLimiter, deleteLimiter, exportLimiter, criticalLimiter, loginLimiter, deviceRegisterLimiter, cspReportLimiter
 } from './middleware/rate-limiter.js'
 import { buildAuthMiddleware, invalidateTokenVersionCache } from './middleware/auth.js'
 import { privateApiCacheControl } from './middleware/api-cache-control.js'
@@ -318,27 +318,44 @@ const [brotliMiddleware, gzipMiddleware] = createCompressionMiddleware()
 app.use(brotliMiddleware)
 app.use(gzipMiddleware)
 
+// Path-specific middleware below is keyed by exact path, but a request reaches
+// this app either already stripped (`/api/...`, when the proxy removes the
+// subpath) or still prefixed (`/tennis/api/...`). The `/tennis` rewrite runs
+// further down, so anything registered once against the stripped spelling silently
+// did not apply to the prefixed one — which is how the AI parse endpoint ended up
+// capped at 1 mb on one path and 12 mb on the other, and how the csp-report body
+// limit was bypassed.
+const apiPathVariants = (routePath: string) =>
+  config.subpath ? [`${config.subpath}${routePath}`, routePath] : [routePath]
+const useJsonLimit = (routePath: string, limit: string) => {
+  for (const variant of apiPathVariants(routePath)) {
+    app.use(variant, express.json({ limit }))
+  }
+}
+
 // Request timeout (skip SSE — it's a long-lived connection)
 const _timeoutMw = createTimeoutMiddleware(config.requestTimeoutMs)
-app.use('/api', (req, res, next) => {
-  if (req.path === '/events') return next()
-  // AI provider calls have a 60s AbortSignal timeout; give the socket a small
-  // cleanup margin without allowing multi-minute connection exhaustion.
-  if (req.path === '/matches/parse-image') {
-    req.socket.setTimeout(75000)
-    return next()
-  }
-  _timeoutMw(req, res, next)
-})
+for (const apiRoot of apiPathVariants('/api')) {
+  app.use(apiRoot, (req, res, next) => {
+    if (req.path === '/events') return next()
+    // AI provider calls have a 60s AbortSignal timeout; give the socket a small
+    // cleanup margin without allowing multi-minute connection exhaustion.
+    if (req.path === '/matches/parse-image') {
+      req.socket.setTimeout(75000)
+      return next()
+    }
+    _timeoutMw(req, res, next)
+  })
+}
 
 // Route-specific limits must run before the global parser. A later parser
 // cannot increase the limit after the request stream has been consumed.
-app.use('/api/restore', express.json({ limit: '50mb' }))
-app.use('/api/matches/parse-image', express.json({ limit: '12mb' }))
+useJsonLimit('/api/restore', '50mb')
+useJsonLimit('/api/matches/parse-image', '12mb')
 // SECURITY (S-3): the CSP report endpoint is anonymous + CSRF-exempt, so its
 // 1kb limit must be enforced here — a route-level parser after the global 1mb
 // parser is a no-op and allowed log-flooding the console with up to 1MB bodies.
-app.use('/api/csp-report', express.json({ limit: '1kb' }))
+useJsonLimit('/api/csp-report', '1kb')
 
 // Body parsing
 app.use(express.json({ limit: '1mb' }))
@@ -495,7 +512,7 @@ const routeCtx = {
   db, app, rankingsCache, sseClients, pushSender,
   authenticateToken, checkAuth, requireAdmin, requireEditor,
   conditionalRateLimit, smartApiLimiter,
-  authLimiter, refreshLimiter, initLimiter, createLimiter, deleteLimiter, exportLimiter, criticalLimiter, cspReportLimiter,
+  refreshLimiter, initLimiter, createLimiter, updateLimiter, deleteLimiter, exportLimiter, criticalLimiter, cspReportLimiter,
   deviceRegisterLimiter,
   handleValidationErrors, sanitizeResponse, formatSecureTimestamp,
   // S5: Invalidate token version cache when user is modified/deleted

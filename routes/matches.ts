@@ -5,6 +5,7 @@ import config from '../config/env.js'
 import { readImageDimensions } from '../lib/image-dimensions.js'
 import { asyncHandler } from '../utils/async-handler.js'
 import { parseImageMatches } from '../lib/ai-parser.js'
+import { ID_RANGE, DATE_ONLY_MESSAGE, isCalendarDay } from '../utils/param-validators.js'
 
 export const createMatchRouter = ({
   db,
@@ -13,6 +14,7 @@ export const createMatchRouter = ({
   requireEditor,
   conditionalRateLimit,
   createLimiter,
+  updateLimiter,
   deleteLimiter,
   criticalLimiter,
   handleValidationErrors,
@@ -76,7 +78,7 @@ export const createMatchRouter = ({
   }))
 
   router.get('/by-date/:date', checkAuth, [
-    param('date').isISO8601().withMessage('Valid date required (YYYY-MM-DD)')
+    param('date').custom(isCalendarDay).withMessage(DATE_ONLY_MESSAGE)
   ], handleValidationErrors, asyncHandler(async (req, res) => {
     const { date } = req.params
     const cacheKey = `matches:date:${date}`
@@ -89,7 +91,7 @@ export const createMatchRouter = ({
   }))
 
   router.get('/by-season/:seasonId', checkAuth, [
-    param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')
+    param('seasonId').isInt(ID_RANGE).withMessage('Invalid season ID')
   ], handleValidationErrors, asyncHandler(async (req, res) => {
     const seasonId = parseInt(String(req.params.seasonId))
     const cacheKey = `matches:season:${seasonId}`
@@ -101,7 +103,7 @@ export const createMatchRouter = ({
     res.json(sanitizeResponse(matches))
   }))
 
-  router.get('/:id', checkAuth, [param('id').isInt().withMessage('Invalid match ID')], handleValidationErrors, asyncHandler(async (req, res) => {
+  router.get('/:id', checkAuth, [param('id').isInt(ID_RANGE).withMessage('Invalid match ID')], handleValidationErrors, asyncHandler(async (req, res) => {
     const matchId = parseInt(String(req.params.id))
     const cacheKey = `match:${matchId}`
     const { data: match, hit: cacheHit } = await rankingsCache.getOrSet(
@@ -121,18 +123,40 @@ export const createMatchRouter = ({
   }))
 
   // Validation for match payload - player2 and player4 are optional for solo matches
+  const winnerMatchesScores = (value, { req }) => {
+    const team1 = Number(req.body?.team1Score)
+    const team2 = Number(req.body?.team2Score)
+    // Let the score validators report non-numeric scores instead of failing here
+    // with a confusing "winning team" message.
+    if (!Number.isFinite(team1) || !Number.isFinite(team2)) return true
+    if (team1 > team2) return Number(value) === 1
+    if (team2 > team1) return Number(value) === 2
+    // Equal scores still have to name a winner: `winning_team` is NOT NULL and
+    // the league has no draw state, so a tie is resolved by whoever is recorded.
+    return true
+  }
+
   const validateMatchPayload = [
-    body('seasonId').isInt().withMessage('Valid season ID is required'),
-    body('playDate').isISO8601().withMessage('Valid play date is required'),
-    body('player1Id').isInt().withMessage('Valid player 1 ID is required'),
-    body('player2Id').optional({ nullable: true }).isInt().withMessage('Valid player 2 ID is required for duo matches'),
-    body('player3Id').isInt().withMessage('Valid player 3 ID is required'),
-    body('player4Id').optional({ nullable: true }).isInt().withMessage('Valid player 4 ID is required for duo matches'),
+    body('seasonId').isInt(ID_RANGE).withMessage('Valid season ID is required').toInt(),
+    body('playDate').custom(isCalendarDay).withMessage('Valid play date is required'),
+    body('player1Id').isInt(ID_RANGE).withMessage('Valid player 1 ID is required').toInt(),
+    body('player2Id').optional({ nullable: true }).isInt(ID_RANGE).withMessage('Valid player 2 ID is required for duo matches').toInt(),
+    body('player3Id').isInt(ID_RANGE).withMessage('Valid player 3 ID is required').toInt(),
+    body('player4Id').optional({ nullable: true }).isInt(ID_RANGE).withMessage('Valid player 4 ID is required for duo matches').toInt(),
     // L6: Max 100 prevents overflow in ranking calculations and unreasonable money penalties
-    body('team1Score').isInt({ min: 0, max: 100 }).withMessage('Valid team 1 score is required'),
-    body('team2Score').isInt({ min: 0, max: 100 }).withMessage('Valid team 2 score is required'),
-    body('winningTeam').isInt({ min: 1, max: 2 }).withMessage('Winning team must be 1 or 2'),
-    body('matchType').optional().isIn(['solo', 'duo']).withMessage('Match type must be solo or duo')
+    body('team1Score').isInt({ min: 0, max: 100 }).withMessage('Valid team 1 score is required').toInt(),
+    body('team2Score').isInt({ min: 0, max: 100 }).withMessage('Valid team 2 score is required').toInt(),
+    body('winningTeam').isInt({ min: 1, max: 2 }).withMessage('Winning team must be 1 or 2')
+      // Points and money_lost are derived from winning_team, never from the
+      // scores, so a contradictory payload silently awarded the win to the team
+      // that scored fewer points. Nothing compared the two before.
+      .custom(winnerMatchesScores).withMessage('Winning team must match the scores'),
+    body('matchType').optional().isIn(['solo', 'duo']).withMessage('Match type must be solo or duo'),
+    // Escape hatch for the rare case of adding a fixture to a season that has
+    // already ended. Denied by default (the UI only offers active seasons); an
+    // admin may opt in explicitly, because an ended season's standings are what
+    // the date-scoped rankings publish.
+    body('allowEndedSeason').optional().isBoolean().toBoolean()
   ]
 
   // Helper function to validate players are in season.
@@ -152,8 +176,25 @@ export const createMatchRouter = ({
       seasonPlayerIds = new Set(seasonPlayers.map(p => p.id))
     }
 
-    // If season has no assigned players, allow all (backward compatibility)
+    // If season has no assigned players, allow all (backward compatibility).
+    // Legacy seasons predate season_players, so an empty roster must not reject
+    // a legitimate fixture — but "unknown roster" is not "any id": verify the
+    // ids exist at all. Without this, emptying a roster (POST
+    // /api/seasons/:id/players replaces the whole list, so `{"playerIds":[]}`
+    // is enough) turned the eligibility check into a no-op and let any id —
+    // including a player from another season — be scored into this one.
     if (seasonPlayerIds.size === 0) {
+      const requested = playerIds.filter(id => id)
+      if (requested.length === 0) return { valid: true }
+      const existing = await db.getExistingPlayerIds(requested)
+      const known = new Set(existing)
+      const unknown = requested.filter(id => !known.has(id))
+      if (unknown.length > 0) {
+        return {
+          valid: false,
+          error: `Players ${unknown.join(', ')} do not exist`
+        }
+      }
       return { valid: true }
     }
 
@@ -165,6 +206,36 @@ export const createMatchRouter = ({
       }
     }
     return { valid: true }
+  }
+
+  // Whether a season may still receive a new fixture, and whether this play date
+  // falls inside it. `start_date`/`end_date` define the window the date-scoped
+  // rankings publish, so a fixture outside that window silently rewrites
+  // already-published standings. The UI only ever offers active seasons, which is
+  // why the server is the only place this can be enforced; an admin may opt in
+  // with allowEndedSeason.
+  const seasonGateForNewMatches = async (seasonId, playDate, allowEndedSeason, userRole) => {
+    const season = await db.getSeasonById(seasonId)
+    if (!season) return { valid: false, status: 404, error: 'Season not found' }
+
+    const outsideWindow =
+      (season.start_date && playDate < season.start_date) ||
+      (season.end_date && playDate > season.end_date)
+    if (!season.is_active || outsideWindow) {
+      if (!allowEndedSeason) {
+        return {
+          valid: false,
+          status: 400,
+          error: outsideWindow
+            ? `Play date ${playDate} is outside the season (${season.start_date}${season.end_date ? ` – ${season.end_date}` : ''}) — send allowEndedSeason:true to override`
+            : 'Season has already ended — send allowEndedSeason:true to backfill'
+        }
+      }
+      if (userRole !== 'admin') {
+        return { valid: false, status: 403, error: 'Only an admin may add matches outside the season window' }
+      }
+    }
+    return { valid: true, season }
   }
 
   // Fire-and-forget FCM push for a newly created match. Builds the match object
@@ -205,6 +276,12 @@ export const createMatchRouter = ({
       const { seasonId, playDate, player1Id, player2Id, player3Id, player4Id, team1Score, team2Score, winningTeam, matchType = 'duo' } = req.body
       // winMoney / loseMoney are intentionally ignored — computed server-side from season config
       const resolvedMatchType = matchType
+
+      const seasonGate = await seasonGateForNewMatches(seasonId, playDate, req.body.allowEndedSeason === true, req.user?.role)
+      if (!seasonGate.valid) {
+        res.status(seasonGate.status).json({ error: seasonGate.error })
+        return
+      }
 
       // For solo matches, only player1 and player3 are required (they are the opponents)
       if (resolvedMatchType === 'solo') {
@@ -256,7 +333,8 @@ export const createMatchRouter = ({
     '/:id',
     authenticateToken,
     requireEditor,
-    [param('id').isInt().withMessage('Invalid match ID'), ...validateMatchPayload],
+    conditionalRateLimit(updateLimiter),
+    [param('id').isInt(ID_RANGE).withMessage('Invalid match ID'), ...validateMatchPayload],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const matchId = parseInt(String(req.params.id))
@@ -324,7 +402,7 @@ export const createMatchRouter = ({
     authenticateToken,
     requireEditor,
     conditionalRateLimit(deleteLimiter),
-    [param('id').isInt().withMessage('Invalid match ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid match ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const matchId = parseInt(String(req.params.id))
@@ -369,6 +447,26 @@ export const createMatchRouter = ({
     '/bulk-create',
     authenticateToken,
     requireEditor,
+    // The bulk path used to have no express-validator chain at all: seasonId,
+    // playDate and the four player ids reached SQL unchecked, and it was the only
+    // create route without a limiter (POST / has createLimiter, DELETE has
+    // deleteLimiter), so 200 rows per request × unlimited requests per account.
+    conditionalRateLimit(createLimiter),
+    [
+      body('matches').isArray({ min: 1, max: 200 }).withMessage('Danh sách trận đấu không được để trống (tối đa 200)'),
+      body('matches.*.seasonId').isInt(ID_RANGE).withMessage('seasonId không hợp lệ').toInt(),
+      body('matches.*.playDate').custom(isCalendarDay).withMessage(DATE_ONLY_MESSAGE),
+      body('matches.*.player1Id').isInt(ID_RANGE).withMessage('player1Id không hợp lệ').toInt(),
+      body('matches.*.player2Id').optional({ nullable: true }).isInt(ID_RANGE).withMessage('player2Id không hợp lệ').toInt(),
+      body('matches.*.player3Id').isInt(ID_RANGE).withMessage('player3Id không hợp lệ').toInt(),
+      body('matches.*.player4Id').optional({ nullable: true }).isInt(ID_RANGE).withMessage('player4Id không hợp lệ').toInt(),
+      body('matches.*.team1Score').isInt({ min: 0, max: 100 }).withMessage('team1Score phải từ 0 đến 100').toInt(),
+      body('matches.*.team2Score').isInt({ min: 0, max: 100 }).withMessage('team2Score phải từ 0 đến 100').toInt(),
+      body('matches.*.winningTeam').isInt({ min: 1, max: 2 }).withMessage('winningTeam phải là 1 hoặc 2').toInt(),
+      body('matches.*.matchType').optional().isIn(['solo', 'duo']).withMessage('matchType phải là solo hoặc duo'),
+      body('allowEndedSeason').optional().isBoolean().toBoolean()
+    ],
+    handleValidationErrors,
     asyncHandler(async (req, res) => {
       const { matches } = req.body
 
@@ -399,10 +497,15 @@ export const createMatchRouter = ({
       }
       const allSeasonIds = [...new Set(matches.map(m => m.seasonId))]
       const seasonPlayersMap = new Map()
+      // Season status and window are needed per season, not per match; fetching
+      // them here keeps the bulk path at one round trip per distinct season.
+      const seasonMetaMap = new Map()
       for (const sid of allSeasonIds) {
-        const sps = await db.getSeasonPlayers(sid)
+        const [sps, season] = await Promise.all([db.getSeasonPlayers(sid), db.getSeasonById(sid)])
         seasonPlayersMap.set(sid, new Set(sps.map(p => p.id)))
+        seasonMetaMap.set(sid, season)
       }
+      const allowEndedSeason = req.body.allowEndedSeason === true
 
       try {
         await client.query('BEGIN')
@@ -423,6 +526,57 @@ export const createMatchRouter = ({
           if (!validation.valid) {
             await client.query('ROLLBACK')
             res.status(400).json({ error: validation.error })
+            return
+          }
+
+          const season = seasonMetaMap.get(seasonId)
+          if (!season) {
+            await client.query('ROLLBACK')
+            res.status(404).json({ error: `Season ${seasonId} not found` })
+            return
+          }
+          const outsideWindow =
+            (season.start_date && playDate < season.start_date) ||
+            (season.end_date && playDate > season.end_date)
+          if (!season.is_active || outsideWindow) {
+            if (!allowEndedSeason) {
+              await client.query('ROLLBACK')
+              res.status(400).json({
+                error: outsideWindow
+                  ? `Play date ${playDate} is outside the season ${seasonId} (${season.start_date}${season.end_date ? ` – ${season.end_date}` : ''}) — send allowEndedSeason:true to override`
+                  : `Season ${seasonId} has already ended — send allowEndedSeason:true to backfill`
+              })
+              return
+            }
+            if (req.user?.role !== 'admin') {
+              await client.query('ROLLBACK')
+              res.status(403).json({ error: 'Only an admin may add matches outside the season window' })
+              return
+            }
+          }
+
+          // POST / and PUT /:id check that the four slots hold different people;
+          // the bulk loop did not, so a self-match (same player on both halves of
+          // a team, or one player filling a whole duo) was storable — 200 of them
+          // per request — and each one moves points and money.
+          if (matchType === 'solo') {
+            if (player1Id === player3Id) {
+              await client.query('ROLLBACK')
+              res.status(400).json({ error: 'Players must be different' })
+              return
+            }
+          } else if (new Set(playerIds).size !== 4) {
+            await client.query('ROLLBACK')
+            res.status(400).json({ error: 'All players must be different' })
+            return
+          }
+
+          // Points and money_lost are derived from winning_team, not from the
+          // scores, so a contradictory row silently awarded the win to the team
+          // that scored less.
+          if ((team1Score > team2Score && winningTeam !== 1) || (team2Score > team1Score && winningTeam !== 2)) {
+            await client.query('ROLLBACK')
+            res.status(400).json({ error: `winningTeam ${winningTeam} contradicts the scores ${team1Score}-${team2Score}` })
             return
           }
 

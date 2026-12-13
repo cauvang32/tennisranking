@@ -6,6 +6,13 @@ import { resolveUploadPath } from '../lib/upload-storage.js'
 import { HIGHLIGHT_ANIMATIONS, type SeasonHighlight } from '../shared/domain.js'
 import { asyncHandler } from '../utils/async-handler.js'
 import { withUploadMetaHidden } from '../utils/season-visibility.js'
+import { ID_RANGE, isCalendarDay, reversedWindowError } from '../utils/param-validators.js'
+
+// The season name doubles as the exported workbook's sheet name, and Excel
+// rejects the characters `: \ / ? * [ '` — so the allowed set is pinned here and
+// shared by create and update. POST used to enforce it while PUT did not, which
+// meant renaming a season could corrupt the export while creating it could not.
+const SEASON_NAME_PATTERN = /^[a-zA-Z0-9\s\u0080-\uFFFF.,-]+$/
 
 export const createSeasonRouter = ({
   db,
@@ -52,7 +59,7 @@ export const createSeasonRouter = ({
 
   // Get players assigned to a specific season
   router.get('/:id/players', checkAuth, [
-    param('id').isInt().withMessage('Invalid season ID')
+    param('id').isInt(ID_RANGE).withMessage('Invalid season ID')
   ], handleValidationErrors, asyncHandler(async (req, res) => {
     const seasonId = parseInt(String(req.params.id))
     const cacheKey = `season:${seasonId}:players`
@@ -73,14 +80,14 @@ export const createSeasonRouter = ({
       body('name')
         .trim()
         .isLength({ min: 1, max: 100 }).withMessage('Season name is required')
-        .matches(/^[a-zA-Z0-9\s\u0080-\uFFFF.,-]+$/).withMessage('Season name contains invalid characters'),
-      body('startDate').isISO8601().withMessage('Valid start date is required'),
-      body('endDate').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Valid end date is required'),
+        .matches(SEASON_NAME_PATTERN).withMessage('Season name contains invalid characters'),
+      body('startDate').custom(isCalendarDay).withMessage('Valid start date is required'),
+      body('endDate').optional({ nullable: true, checkFalsy: true }).custom(isCalendarDay).withMessage('Valid end date is required'),
       body('autoEnd').optional().isBoolean().withMessage('autoEnd must be boolean'),
-      body('description').optional({ nullable: true, checkFalsy: true }).isString().withMessage('Description must be string'),
-      body('loseMoneyPerLoss').optional().isInt({ min: 0 }).withMessage('Lose money must be a non-negative integer'),
-      body('playerIds').optional().isArray().withMessage('Player IDs must be an array'),
-      body('playerIds.*').optional().isInt().withMessage('Player ID must be an integer')
+      body('description').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 10000 }).withMessage('Description too long (max 10000 chars)'),
+      body('loseMoneyPerLoss').optional().isInt({ min: 0, max: 1000000000 }).withMessage('Lose money must be between 0 and 1000000000'),
+      body('playerIds').optional().isArray({ max: 1000 }).withMessage('Player IDs must be an array (max 1000)'),
+      body('playerIds.*').optional().isInt(ID_RANGE).withMessage('Player ID must be an integer')
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -91,6 +98,11 @@ export const createSeasonRouter = ({
 
       if (autoEnd && !endDate) {
         res.status(400).json({ success: false, error: 'Auto-end requires an end date to be set' })
+        return
+      }
+      const orderError = reversedWindowError(startDate, endDate)
+      if (orderError) {
+        res.status(400).json({ success: false, error: orderError })
         return
       }
 
@@ -112,13 +124,14 @@ export const createSeasonRouter = ({
     authenticateToken,
     requireAdmin,
     [
-      param('id').isInt().withMessage('Invalid season ID'),
-      body('name').optional().isLength({ min: 1, max: 100 }).withMessage('Season name is required'),
-      body('startDate').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Valid start date is required'),
-      body('endDate').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Valid end date is required'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid season ID'),
+      body('name').optional().trim().isLength({ min: 1, max: 100 }).withMessage('Season name is required')
+        .matches(SEASON_NAME_PATTERN).withMessage('Season name contains invalid characters'),
+      body('startDate').optional({ nullable: true, checkFalsy: true }).custom(isCalendarDay).withMessage('Valid start date is required'),
+      body('endDate').optional({ nullable: true, checkFalsy: true }).custom(isCalendarDay).withMessage('Valid end date is required'),
       body('autoEnd').optional().isBoolean().withMessage('autoEnd must be boolean'),
-      body('description').optional({ nullable: true, checkFalsy: true }).isString().withMessage('Description must be string'),
-      body('loseMoneyPerLoss').optional().isInt({ min: 0 }).withMessage('Lose money must be a non-negative integer')
+      body('description').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 10000 }).withMessage('Description too long (max 10000 chars)'),
+      body('loseMoneyPerLoss').optional().isInt({ min: 0, max: 1000000000 }).withMessage('Lose money must be between 0 and 1000000000')
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -141,6 +154,11 @@ export const createSeasonRouter = ({
         res.status(400).json({ success: false, error: 'Auto-end requires an end date to be set' })
         return
       }
+      const orderError = reversedWindowError(startDate, endDate)
+      if (orderError) {
+        res.status(400).json({ success: false, error: orderError })
+        return
+      }
 
       await db.updateSeason(seasonId, name, startDate, endDate, autoEnd, description, loseMoneyPerLoss, null)
       await rankingsCache.invalidateOnSeasonChange()
@@ -154,9 +172,9 @@ export const createSeasonRouter = ({
     authenticateToken,
     requireEditor,
     [
-      param('id').isInt().withMessage('Invalid season ID'),
-      body('playerIds').isArray().withMessage('Player IDs must be an array'),
-      body('playerIds.*').isInt().withMessage('Player ID must be an integer')
+      param('id').isInt(ID_RANGE).withMessage('Invalid season ID'),
+      body('playerIds').isArray({ max: 1000 }).withMessage('Player IDs must be an array (max 1000)'),
+      body('playerIds.*').isInt(ID_RANGE).withMessage('Player ID must be an integer')
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -182,8 +200,8 @@ export const createSeasonRouter = ({
     authenticateToken,
     requireEditor,
     [
-      param('id').isInt().withMessage('Invalid season ID'),
-      param('playerId').isInt().withMessage('Invalid player ID')
+      param('id').isInt(ID_RANGE).withMessage('Invalid season ID'),
+      param('playerId').isInt(ID_RANGE).withMessage('Invalid player ID')
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -209,8 +227,8 @@ export const createSeasonRouter = ({
     authenticateToken,
     requireEditor,
     [
-      param('id').isInt().withMessage('Invalid season ID'),
-      param('playerId').isInt().withMessage('Invalid player ID')
+      param('id').isInt(ID_RANGE).withMessage('Invalid season ID'),
+      param('playerId').isInt(ID_RANGE).withMessage('Invalid player ID')
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -228,14 +246,34 @@ export const createSeasonRouter = ({
     authenticateToken,
     requireEditor,
     [
-      param('id').isInt().withMessage('Invalid season ID'),
-      body('endDate').optional().isISO8601().withMessage('Valid end date is required')
+      param('id').isInt(ID_RANGE).withMessage('Invalid season ID'),
+      body('endDate').optional().custom(isCalendarDay).withMessage('Valid end date is required')
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const seasonId = parseInt(String(req.params.id))
       const endDate = req.body.endDate || new Date().toISOString().split('T')[0]
       const endedBy = req.user.username
+
+      // /:id/reactivate refuses to act on a season that is already in the
+      // requested state; /:id/end did not check at all, so a second call
+      // overwrote end_date/ended_at/ended_by. Those columns define the window the
+      // date-scoped rankings publish, so re-ending a season retroactively moved
+      // every published standing without leaving a trace of the first end date.
+      const season = await db.getSeasonById(seasonId)
+      if (!season) {
+        res.status(404).json({ success: false, error: 'Season not found' })
+        return
+      }
+      if (!season.is_active) {
+        res.status(409).json({ success: false, error: 'Season is already ended — reactivate it first to change the end date' })
+        return
+      }
+      if (season.start_date && endDate < season.start_date) {
+        res.status(400).json({ success: false, error: `End date ${endDate} is before the season start ${season.start_date}` })
+        return
+      }
+
       await db.endSeason(seasonId, endDate, endedBy)
       await rankingsCache.invalidateOnSeasonChange()
       res.json({ success: true, message: 'Season ended successfully' })
@@ -246,7 +284,7 @@ export const createSeasonRouter = ({
     '/:id/reactivate',
     authenticateToken,
     requireEditor,
-    [param('id').isInt().withMessage('Invalid season ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid season ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const seasonId = parseInt(String(req.params.id))
@@ -272,7 +310,7 @@ export const createSeasonRouter = ({
     authenticateToken,
     requireAdmin,
     conditionalRateLimit(deleteLimiter),
-    [param('id').isInt().withMessage('Invalid season ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid season ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const seasonId = parseInt(String(req.params.id))
@@ -317,7 +355,7 @@ export const createSeasonRouter = ({
     authenticateToken,
     requireAdmin,
     [
-      param('id').isInt().withMessage('Invalid season ID'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid season ID'),
       body('finalResults').optional().isString().isLength({ max: 10000 }).withMessage('Results text too long (max 10000 chars)')
     ],
     handleValidationErrors,
@@ -341,7 +379,7 @@ export const createSeasonRouter = ({
     authenticateToken,
     requireEditor,
     [
-      param('id').isInt({ min: 1 }).withMessage('Invalid season ID'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid season ID'),
       body('highlights').isArray({ max: 2 }).withMessage('Maximum 2 highlighted players allowed')
     ],
     handleValidationErrors,

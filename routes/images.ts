@@ -6,6 +6,7 @@ import fs from 'fs'
 import fsPromises from 'fs/promises'
 import config from '../config/env.js'
 import { asyncHandler } from '../utils/async-handler.js'
+import { ID_RANGE } from '../utils/param-validators.js'
 import {
   createUploadFilename,
   ensureUploadDirectory,
@@ -266,7 +267,7 @@ export const createImageRouter = ({
     '/season/:seasonId/conclusion',
     authenticateToken,
     requireAdmin,
-    [param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')],
+    [param('seasonId').isInt(ID_RANGE).withMessage('Invalid season ID')],
     handleValidationErrors,
     seasonImageUpload.single('image'),
     validateUploadedImage,
@@ -319,7 +320,7 @@ export const createImageRouter = ({
   router.get(
     '/season/:seasonId/conclusion/file',
     checkAuth,
-    [param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')],
+    [param('seasonId').isInt(ID_RANGE).withMessage('Invalid season ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const seasonId = parseInt(String(req.params.seasonId))
@@ -351,7 +352,7 @@ export const createImageRouter = ({
     authenticateToken,
     requireAdmin,
     conditionalRateLimit(deleteLimiter),
-    [param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')],
+    [param('seasonId').isInt(ID_RANGE).withMessage('Invalid season ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const seasonId = parseInt(String(req.params.seasonId))
@@ -381,7 +382,7 @@ export const createImageRouter = ({
     '/season/:seasonId/banner',
     authenticateToken,
     requireAdmin,
-    [param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')],
+    [param('seasonId').isInt(ID_RANGE).withMessage('Invalid season ID')],
     handleValidationErrors,
     seasonImageUpload.single('image'),
     validateUploadedImage,
@@ -431,7 +432,7 @@ export const createImageRouter = ({
   router.get(
     '/season/:seasonId/banner/file',
     checkAuth,
-    [param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')],
+    [param('seasonId').isInt(ID_RANGE).withMessage('Invalid season ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const seasonId = parseInt(String(req.params.seasonId))
@@ -462,7 +463,7 @@ export const createImageRouter = ({
     authenticateToken,
     requireAdmin,
     conditionalRateLimit(deleteLimiter),
-    [param('seasonId').isInt({ min: 1 }).withMessage('Invalid season ID')],
+    [param('seasonId').isInt(ID_RANGE).withMessage('Invalid season ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const seasonId = parseInt(String(req.params.seasonId))

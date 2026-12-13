@@ -4,6 +4,7 @@ import multer from 'multer'
 import fs from 'fs'
 import config from '../config/env.js'
 import { asyncHandler } from '../utils/async-handler.js'
+import { ID_RANGE, DATE_ONLY_MESSAGE, isCalendarDay, reversedWindowError } from '../utils/param-validators.js'
 import {
   createUploadFilename,
   ensureUploadDirectory,
@@ -96,7 +97,7 @@ export const createCupRouter = ({
 
   // Get cup by ID
   router.get('/:id', checkAuth, [
-    param('id').isInt().withMessage('Invalid cup ID')
+    param('id').isInt(ID_RANGE).withMessage('Invalid cup ID')
   ], handleValidationErrors, asyncHandler(async (req, res) => {
     const cupId = parseInt(String(req.params.id))
     const cacheKey = `cup:${cupId}`
@@ -113,7 +114,7 @@ export const createCupRouter = ({
 
   // Bracket (match structure) — public read
   router.get('/:id/bracket', checkAuth, [
-    param('id').isInt().withMessage('Invalid cup ID')
+    param('id').isInt(ID_RANGE).withMessage('Invalid cup ID')
   ], handleValidationErrors, asyncHandler(async (req, res) => {
     const cupId = parseInt(String(req.params.id))
     const cacheKey = `cup:${cupId}:bracket`
@@ -144,15 +145,21 @@ export const createCupRouter = ({
         .isInt({ min: 2, max: 32 })
         .custom(isTeamCount)
         .withMessage('Number of teams must be a power of two (2, 4, 8, 16 or 32)'),
-      body('seasonId').optional({ nullable: true }).isInt().withMessage('Season ID must be integer'),
-      body('regulationText').optional({ nullable: true, checkFalsy: true }).isString().withMessage('Regulation text must be string'),
-      body('startDate').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Valid start date required'),
-      body('endDate').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Valid end date required'),
+      body('seasonId').optional({ nullable: true }).isInt(ID_RANGE).withMessage('Season ID must be integer'),
+      body('regulationText').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 20000 }).withMessage('Regulation text too long (max 20000 chars)'),
+      body('startDate').optional({ nullable: true, checkFalsy: true }).custom(isCalendarDay).withMessage('Valid start date required'),
+      body('endDate').optional({ nullable: true, checkFalsy: true }).custom(isCalendarDay).withMessage('Valid end date required'),
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const { name, format, numTeams, seasonId, regulationText, startDate, endDate } = req.body
       const createdBy = req.user?.username || req.user?.email || 'system'
+
+      // Both columns are `date` with no CHECK, and the window decides whether a
+      // scheduled match belongs to the cup. Checked before the insert so a rejected
+      // request does not leave a half-created cup behind.
+      const orderError = reversedWindowError(startDate, endDate)
+      if (orderError) return res.status(400).json({ error: orderError })
 
       const cupId = await db.createCup(
         name,
@@ -186,15 +193,15 @@ export const createCupRouter = ({
     requireAdmin,
     conditionalRateLimit(createLimiter),
     [
-      param('id').isInt().withMessage('Invalid cup ID'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
       body('name').optional().trim().isLength({ min: 1, max: 255 }).withMessage('Invalid name'),
       body('format').optional().isIn(['single_elimination']).withMessage('Invalid format'),
       body('numTeams').optional().isInt({ min: 2, max: 32 }).custom(isTeamCount).withMessage('Teams must be a power of two (2, 4, 8, 16 or 32)'),
-      body('seasonId').optional({ nullable: true }).isInt().withMessage('Season ID must be integer'),
-      body('regulationText').optional({ nullable: true, checkFalsy: true }).isString().withMessage('Regulation text must be string'),
-      body('startDate').optional({ nullable: true, checkFalsy: true }).isISO8601(),
-      body('endDate').optional({ nullable: true, checkFalsy: true }).isISO8601(),
-      body('finalResults').optional({ nullable: true, checkFalsy: true }).isString(),
+      body('seasonId').optional({ nullable: true }).isInt(ID_RANGE).withMessage('Season ID must be integer'),
+      body('regulationText').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 20000 }).withMessage('Regulation text too long (max 20000 chars)'),
+      body('startDate').optional({ nullable: true, checkFalsy: true }).custom(isCalendarDay),
+      body('endDate').optional({ nullable: true, checkFalsy: true }).custom(isCalendarDay),
+      body('finalResults').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 10000 }),
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -212,7 +219,7 @@ export const createCupRouter = ({
         return res.status(400).json({ error: 'Cannot change format/teams after bracket generated' })
       }
 
-      const updates = {}
+      const updates: Record<string, unknown> = {}
       for (const key of ['name', 'format', 'numTeams', 'seasonId', 'regulationText', 'startDate', 'endDate', 'finalResults']) {
         if (req.body[key] !== undefined) {
           const dbKey = key === 'numTeams' ? 'num_teams' :
@@ -226,6 +233,14 @@ export const createCupRouter = ({
             : req.body[key]
         }
       }
+
+      // A patch may reverse the window while touching only one of the two columns,
+      // so the pair is checked as it will be stored — not as the request sent it.
+      const orderError = reversedWindowError(
+        updates.start_date ?? cup.start_date,
+        updates.end_date ?? cup.end_date
+      )
+      if (orderError) return res.status(400).json({ error: orderError })
 
       await db.updateCup(cupId, updates)
       await rankingsCache.invalidateByPrefix(`cup:${cupId}*`)
@@ -241,7 +256,7 @@ export const createCupRouter = ({
     authenticateToken,
     requireAdmin,
     conditionalRateLimit(deleteLimiter),
-    [param('id').isInt().withMessage('Invalid cup ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid cup ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const cupId = parseInt(String(req.params.id))
@@ -262,7 +277,7 @@ export const createCupRouter = ({
     requireAdmin,
     conditionalRateLimit(createLimiter),
     [
-      param('id').isInt().withMessage('Invalid cup ID'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
       body('status').isIn(['draft', 'scheduled', 'in_progress', 'completed', 'cancelled'])
         .withMessage('Invalid status'),
     ],
@@ -301,7 +316,7 @@ export const createCupRouter = ({
 
   // List participants
   router.get('/:id/participants', checkAuth, [
-    param('id').isInt().withMessage('Invalid cup ID')
+    param('id').isInt(ID_RANGE).withMessage('Invalid cup ID')
   ], handleValidationErrors, asyncHandler(async (req, res) => {
     const cupId = parseInt(String(req.params.id))
     const cacheKey = `cup:${cupId}:participants`
@@ -320,11 +335,11 @@ export const createCupRouter = ({
     requireAdmin,
     conditionalRateLimit(createLimiter),
     [
-      param('id').isInt().withMessage('Invalid cup ID'),
-      body('player1Id').isInt().withMessage('Primary player ID required'),
-      body('player2Id').optional().isInt().withMessage('Secondary player ID must be integer'),
-      body('teamName').optional().trim().isString().withMessage('Team name must be string'),
-      body('seed').optional().isInt({ min: 1 }).withMessage('Seed must be positive integer'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
+      body('player1Id').isInt(ID_RANGE).withMessage('Primary player ID required'),
+      body('player2Id').optional().isInt(ID_RANGE).withMessage('Secondary player ID must be integer'),
+      body('teamName').optional().trim().isString().isLength({ max: 255 }).withMessage('Team name too long (max 255 chars)'),
+      body('seed').optional().isInt(ID_RANGE).withMessage('Seed must be positive integer'),
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -362,9 +377,11 @@ export const createCupRouter = ({
     requireAdmin,
     conditionalRateLimit(createLimiter),
     [
-      param('id').isInt().withMessage('Invalid cup ID'),
-      body('orderedIds').isArray({ min: 1 }).withMessage('Ordered IDs array required'),
-      body('orderedIds.*').isInt().withMessage('Each ID must be integer'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
+      // 500 is the ceiling reorderCupParticipants enforces; declaring a larger one
+      // here would let an over-long list reach that throw and surface as a 500.
+      body('orderedIds').isArray({ min: 1, max: 500 }).withMessage('Ordered IDs array required (max 500)'),
+      body('orderedIds.*').isInt(ID_RANGE).withMessage('Each ID must be integer'),
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -389,8 +406,8 @@ export const createCupRouter = ({
     requireAdmin,
     conditionalRateLimit(deleteLimiter),
     [
-      param('id').isInt().withMessage('Invalid cup ID'),
-      param('pid').isInt().withMessage('Invalid participant ID'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
+      param('pid').isInt(ID_RANGE).withMessage('Invalid participant ID'),
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -417,7 +434,7 @@ export const createCupRouter = ({
     authenticateToken,
     requireAdmin,
     conditionalRateLimit(createLimiter),
-    [param('id').isInt().withMessage('Invalid cup ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid cup ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const cupId = parseInt(String(req.params.id))
@@ -449,7 +466,7 @@ export const createCupRouter = ({
     authenticateToken,
     requireAdmin,
     conditionalRateLimit(createLimiter),
-    [param('id').isInt().withMessage('Invalid cup ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid cup ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const cupId = parseInt(String(req.params.id))
@@ -481,10 +498,10 @@ export const createCupRouter = ({
     requireAdmin,
     conditionalRateLimit(createLimiter),
     [
-      param('id').isInt().withMessage('Invalid cup ID'),
-      param('mid').isInt().withMessage('Invalid match ID'),
-      body('team1Score').isInt({ min: 0 }).withMessage('Team 1 score must be non-negative integer'),
-      body('team2Score').isInt({ min: 0 }).withMessage('Team 2 score must be non-negative integer'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
+      param('mid').isInt(ID_RANGE).withMessage('Invalid match ID'),
+      body('team1Score').isInt({ min: 0, max: 100 }).withMessage('Team 1 score must be between 0 and 100'),
+      body('team2Score').isInt({ min: 0, max: 100 }).withMessage('Team 2 score must be between 0 and 100'),
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -518,6 +535,15 @@ export const createCupRouter = ({
       }
 
       const { team1Score, team2Score } = req.body
+      // Bracket matches cannot end level: with no winner there is nobody to
+      // advance, and marking the match completed used to leave the round "ready"
+      // while advanceRound() refused to move (see updateCupMatchScore).
+      if (team1Score === team2Score) {
+        return res.status(409).json({
+          error: 'Hai đội hòa nhau — cúp loại trực tiếp cần một đội thắng',
+          draw: true
+        })
+      }
       const result = await db.updateCupMatchScore(cupId, matchId, team1Score, team2Score)
       await rankingsCache.invalidateByPrefix(`cup:${cupId}*`)
       await rankingsCache.invalidateByPrefix('cups*')
@@ -534,8 +560,8 @@ export const createCupRouter = ({
     requireEditor,
     conditionalRateLimit(createLimiter),
     [
-      param('id').isInt().withMessage('Invalid cup ID'),
-      param('mid').isInt().withMessage('Invalid match ID'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
+      param('mid').isInt(ID_RANGE).withMessage('Invalid match ID'),
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -569,9 +595,9 @@ export const createCupRouter = ({
     requireAdmin,
     conditionalRateLimit(createLimiter),
     [
-      param('id').isInt().withMessage('Invalid cup ID'),
-      param('mid').isInt().withMessage('Invalid match ID'),
-      body('playDate').isISO8601().withMessage('Valid date required'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
+      param('mid').isInt(ID_RANGE).withMessage('Invalid match ID'),
+      body('playDate').custom(isCalendarDay).withMessage(DATE_ONLY_MESSAGE),
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -612,7 +638,7 @@ export const createCupRouter = ({
     '/:id/conclusion-image',
     authenticateToken,
     requireAdmin,
-    [param('id').isInt({ min: 1 }).withMessage('Invalid cup ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid cup ID')],
     handleValidationErrors,
     imageUpload.single('image'),
     validateUploadedImage,
@@ -671,7 +697,7 @@ export const createCupRouter = ({
   router.get(
     '/:id/conclusion-image/file',
     checkAuth,
-    [param('id').isInt().withMessage('Invalid cup ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid cup ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const cupId = parseInt(String(req.params.id))
@@ -701,7 +727,7 @@ export const createCupRouter = ({
     authenticateToken,
     requireAdmin,
     conditionalRateLimit(deleteLimiter),
-    [param('id').isInt().withMessage('Invalid cup ID')],
+    [param('id').isInt(ID_RANGE).withMessage('Invalid cup ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const cupId = parseInt(String(req.params.id))
@@ -733,8 +759,8 @@ export const createCupRouter = ({
     requireAdmin,
     conditionalRateLimit(createLimiter),
     [
-      param('id').isInt().withMessage('Invalid cup ID'),
-      body('fromRound').isInt({ min: 1 }).withMessage('Valid round number required'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
+      body('fromRound').isInt(ID_RANGE).withMessage('Valid round number required'),
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -770,9 +796,9 @@ export const createCupRouter = ({
     requireAdmin,
     conditionalRateLimit(createLimiter),
     [
-      param('id').isInt().withMessage('Invalid cup ID'),
-      param('mid').isInt().withMessage('Invalid match ID'),
-      body('winnerParticipantId').isInt().withMessage('Winner participant ID required'),
+      param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
+      param('mid').isInt(ID_RANGE).withMessage('Invalid match ID'),
+      body('winnerParticipantId').isInt(ID_RANGE).withMessage('Winner participant ID required'),
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {

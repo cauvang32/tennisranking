@@ -79,6 +79,31 @@ npm run deploy:subpath     # BASE_PATH=/tennis/
 npm run deploy:subdomain   # BASE_PATH=/
 ```
 
+### Edge protection (Anubis, CrowdSec, nginx)
+
+`nginx_custom_config.conf` is the deployed shape. Two facts about it are load-bearing
+for the security posture, because everything the API relies on is enforced by the app:
+
+- **Anubis challenges the HTML document only.** Its `auth_request` lives in the
+  `location ^~ /tennis/` block, and the more specific `location ^~ /tennis/api/…`
+  blocks that precede it have no `auth_request`. So `/tennis/api/*` and `/uploads/*`
+  are never challenged — request throttling, CSRF, role checks and response filtering
+  must hold at the application layer, and CrowdSec (whose bouncer runs in this server
+  block) is the reactive layer for the API. Do not assume an API route is protected
+  merely because the browser had to solve a proof of work to load the page.
+- **Per-location limits must match the app.** Each location now pins
+  `client_max_body_size` to the payload the route accepts (14m for AI screenshot
+  parsing, 12m for image uploads, 512m for `.dump` restore) and `proxy_read_timeout`
+  to the budget the route actually needs (330s for `pg_dump`, 660s for the two-stage
+  `pg_restore`). Nginx defaults to a 1m body and a 60s read timeout, which rejected
+  every screenshot and turned a healthy multi-minute restore into a `504` that looked
+  like a failure.
+
+Rate limiting is deliberately **fail-closed** on the guard rails (login, refresh,
+device registration, backup/restore/AI quota, CSP reports): if the Redis counter store
+is unreachable those routes answer `503` rather than running unthrottled. Ordinary API
+traffic stays fail-open so a cache outage cannot take the app offline.
+
 ## Project Structure
 
 ```
@@ -156,7 +181,7 @@ npm run deploy:subdomain   # BASE_PATH=/
 |--------|----------|------|-------------|
 | `GET` | `/api/players` | Optional | List all players (cached) |
 | `POST` | `/api/players` | Admin | Create player |
-| `DELETE` | `/api/players/:id` | Admin | Delete player |
+| `DELETE` | `/api/players/:id` | Admin | Delete player — cascades to **every match they ever played**; body must carry `{ "confirmDelete": true }` or the call returns `409` |
 
 ### Seasons
 
@@ -252,9 +277,18 @@ npm run deploy:subdomain   # BASE_PATH=/
 
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
-| `GET` | `/api/backup` | Admin | Full JSON backup |
-| `POST` | `/api/restore` | Admin | Restore from backup |
-| `DELETE` | `/api/backup/clear-all-data` | Admin | Clear all data |
+| `GET` | `/api/backup` | Admin | Full JSON backup (preview) |
+| `GET` | `/api/backup-file` | Admin | Stream a fresh `pg_dump` custom-format `.dump` |
+| `POST` | `/api/restore` | Admin | Restore from a JSON backup |
+| `POST` | `/api/restore-file` | Admin | Restore an uploaded `.dump` (multipart `file` + `confirmRestore=true`) |
+| `DELETE` | `/api/backup/clear-all-data` | Admin | Clear all data (requires `confirmClear`) |
+
+`pg_dump`/`pg_restore` run inside the Postgres container as `DB_RESTORE_USER` when
+set (provisioned by `migrations/16-db-restore-role.sql`). Leave it unset and they
+connect as `DB_USER`: if that role is a superuser, an **uploaded** archive can run
+`COPY ... PROGRAM` and execute code in the database container. A restore also takes
+a Postgres advisory lock, so a second concurrent restore is refused with `409`
+rather than racing `pg_restore --clean` against the same tables.
 
 ### Health & System
 

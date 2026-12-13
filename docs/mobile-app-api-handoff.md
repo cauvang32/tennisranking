@@ -29,7 +29,7 @@ The web app supports:
 - admin analytics
 - real-time cache updates via SSE
 
-For a mobile app, the backend is already usable as an API. The main caveat is that **write requests require CSRF protection**, and the current CSRF scheme depends on a persistent `csrfSessionId` cookie. So a mobile client should keep a **cookie jar** even if it also uses bearer tokens.
+For a mobile app, the backend is already usable as an API. The main caveat is that **write requests require CSRF protection**. There is no separate CSRF session cookie: the CSRF secret is derived by HMAC from the **authenticated identity** (`user.id`, else `username`, else `anonymous`), so a mobile client must present its credentials (the `authToken` cookie or an `Authorization: Bearer` header) *and* an `X-CSRF-Token` header obtained from `/api/csrf-token`. A cookie jar is still recommended because the refresh flow rotates the `refreshToken` cookie server-side.
 
 ---
 
@@ -121,9 +121,6 @@ Cookies used by the server:
 - `refreshToken`
   - encrypted JWT refresh token
   - max age: 7 days
-- `csrfSessionId`
-  - random session identifier used to derive CSRF secret
-  - max age: 24 hours
 
 Cookies are created with security defaults from config:
 
@@ -140,7 +137,7 @@ The auth middleware accepts:
 
 This means a mobile app can use bearer auth for access-token-protected reads and writes.
 
-**Important:** CSRF still depends on the cookie-backed `csrfSessionId`. So even with bearer auth, the mobile app should preserve cookies.
+**Important:** the CSRF secret is an HMAC of the authenticated identity, not of a session cookie — so the credentials used to obtain the token must be the same credentials used on the mutation. Keep preserving cookies anyway: the rotating refresh flow is cookie-driven.
 
 ### 3.6 CSRF
 
@@ -486,7 +483,27 @@ Delete a player.
 Auth: admin only
 CSRF: required
 
-Behavior:
+Request body (JSON):
+
+```json
+{ "confirmDelete": true }
+```
+
+`confirmDelete` is mandatory. Deleting a player also deletes **every match they ever
+played**, so a request without the flag is refused instead of executing — the same
+confirmation contract as `confirmClear` on `/api/clear-all-data` and `confirmRestore`
+on `/api/restore-file`. A missing flag returns `409`:
+
+```json
+{
+  "success": false,
+  "requiresConfirmation": true,
+  "error": "Xóa người chơi sẽ xóa luôn toàn bộ lịch sử thi đấu của người này",
+  "message": "Gửi lại với confirmDelete=true để xác nhận xóa vĩnh viễn."
+}
+```
+
+Behavior (after confirmation):
 
 - removes related matches first
 - then deletes the player

@@ -77,7 +77,7 @@ await rankingsCache.invalidateOnSeasonChange()
 - **Validate input** with `express-validator` (`.trim().escape()` on free text), run through `handleValidationErrors`
 - **Cookies** — always clear via `clearCookieAllPaths(res, name)`, never `res.clearCookie`
 - **Subpath** — production default is `/tennis/`. Set `BASE_PATH` (or `SUBPATH`) env var; Vite config and server both honor it
-- **Two auth tiers:** `admin` (full CRUD), `editor` (match edits only)
+- **Two auth tiers:** `admin` (full CRUD, users, images, backup/restore) and `editor` (match CRUD incl. bulk import and screenshot parsing, season player roster, end/reactivate a season, reset cup matches, Excel export, FCM device registration)
 - **Uploads: public read, admin-only write** — every image/season/cup upload, replace and delete route uses `authenticateToken, requireAdmin`, while the corresponding GET routes stay on `checkAuth` so visitors can see the cover and conclusion images. `GET /api/images` hides `storage_path` and `uploaded_by` from non-admins
 
 ## Frontend Cache Coherence
@@ -88,8 +88,11 @@ await rankingsCache.invalidateOnSeasonChange()
 
 - `/api/init` is **never cached** — carries per-user auth state
 - SSE endpoint `/api/events` has no request timeout; max 1000 clients (`MAX_SSE_CLIENTS`)
-- Trust proxy is auto-on in production, off in dev — affects `req.ip` and rate-limit keying
+- Trust proxy is **opt-in** (`TRUST_PROXY`, `.env.example` sets it true; `TRUST_PROXY_HOPS` default 1) — it keys `req.ip` and every per-IP limit, so enable it only when the app is reachable exclusively through the reverse proxy. The edge overwrites `X-Forwarded-For` with `$remote_addr` (see `nginx_custom_config.conf`)
 - CSRF secret derived via `HMAC-SHA256(CSRF_SECRET, userId)`, no cookie session ID needed
+- **Path-exact middleware must be mounted twice** — a request arrives either stripped (`/api/…`) or still prefixed (`/tennis/api/…`), and the `/tennis` rewrite runs after body parsing. Use `apiPathVariants()` / `useJsonLimit()` in `server.ts`; a plain `app.use('/api/x', …)` silently leaves the prefixed spelling on the global 1 mb parser and the default timeout
+- Rate limiters **fail closed** (`failClosed: true` → `passOnStoreError: false`) for the guard rails: login, refresh, device registration, the paid-AI/backup `criticalLimiter`, and `cspReportLimiter`. Ordinary API traffic stays fail-open so a Redis outage cannot take the app offline. `failClosed` is deliberately separate from `essential`, which only gates `DISABLE_RATE_LIMITING`
+- `POST /api/devices/register` needs `authenticateToken, requireEditor` — it writes a row, so it is not CSRF-exempt and not anonymous-writable (README documents it as Editor+)
 - **`player_daily_stats`** has a NO-ACTION FK to `players` and is populated by a trigger on `matches`; every data-clearing path must `DELETE`/`TRUNCATE` it before `players`
 - PM2 + Docker Redis race condition — use `./scripts/start-with-redis.sh` when Redis is in Docker with host port mapping
 - Tests run via `vitest.config.ts` (forces `NODE_ENV=test` so React uses its dev build and `@testing-library/react`'s `act` works)

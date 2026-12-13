@@ -3,6 +3,7 @@ import config from '../config/env.js'
 import { deriveCSRFSecretFromUser, createReusableToken } from '../middleware/csrf.js'
 import { getRealClientIP } from '../access-logger.js'
 import { clientIPBucket } from '../middleware/rate-limiter.js'
+import { withUploadMetaHidden } from '../utils/season-visibility.js'
 
 /**
  * System routes: SSE, CSRF tokens, data version, init endpoint, debug config, CSP report.
@@ -89,14 +90,16 @@ export const createSystemRouter = ({
         defaultDateMatches = sanitizeResponse(ddm.data)
       }
 
+      const canSeeUploadMeta = Boolean(req.isAuthenticated)
       const initData: Record<string, any> = {
         // Field names are part of the shared React bootstrap contract.
         lifetimeRankings: sanitizeResponse(rankings),
         players: sanitizeResponse(players),
-        seasons: sanitizeResponse(seasons),
-        activeSeasons: sanitizeResponse(activeSeasons),
+        // Uploaded filenames are management metadata — see utils/season-visibility.ts
+        seasons: sanitizeResponse(withUploadMetaHidden(seasons, canSeeUploadMeta)),
+        activeSeasons: sanitizeResponse(withUploadMetaHidden(activeSeasons, canSeeUploadMeta)),
         playDates,
-        activeSeason,
+        activeSeason: withUploadMetaHidden(activeSeason, canSeeUploadMeta),
         defaultDate: latestPlayDate,
         defaultDateRankings,
         defaultDateMatches,

@@ -6,14 +6,18 @@ import config from '../config/env.js'
 /**
  * Device registration router for FCM push notifications.
  *
- * POST /api/devices/register — upsert an FCM token for the current user (or
- * guest). Auth is optional (checkAuth): a logged-in user's id is attached when
- * present, otherwise user_id is null. CSRF is enforced by the global
- * globalCSRFProtection middleware (non-GET), and the client sends X-CSRF-Token.
+ * POST /api/devices/register — upsert an FCM token for the signed-in user.
+ * README documents this endpoint as "Editor+", so the route now enforces
+ * exactly that. It used to run on `checkAuth` (auth optional), which let any
+ * anonymous caller insert rows into `devices` and consume the per-IP guest
+ * bucket, bounded only by 60 requests/hour/IP. `user_id` is still null for the
+ * env-based admin/editor accounts, so the per-IP cap below stays meaningful.
+ * CSRF is enforced by globalCSRFProtection (this route is no longer exempted).
  */
 export const createDeviceRouter = ({
   db,
-  checkAuth,
+  authenticateToken,
+  requireEditor,
   conditionalRateLimit,
   deviceRegisterLimiter,
   handleValidationErrors
@@ -22,7 +26,8 @@ export const createDeviceRouter = ({
 
   router.post(
     '/register',
-    checkAuth,
+    authenticateToken,
+    requireEditor,
     conditionalRateLimit(deviceRegisterLimiter),
     [
       body('token').isString().trim().isLength({ min: 10, max: 4096 })
@@ -37,10 +42,11 @@ export const createDeviceRouter = ({
       const userId = req.user?.id ?? null
       const registeredIp = req.ip
 
-      // Bloat prevention (FCM manage-tokens guidance + per-IP cap for guests).
-      // Logged-in users are capped at maxDevicesPerUser. Guests (no auth) are
-      // capped at maxGuestDevicesPerIp because they have no user_id to scope
-      // the limit to. The 30-day retention sweep is the long-term backstop.
+      // Bloat prevention (FCM manage-tokens guidance + a per-IP cap as well).
+      // DB-backed users are capped at maxDevicesPerUser. Callers whose token
+      // carries no numeric id — the env-based admin/editor accounts — are
+      // capped at maxGuestDevicesPerIp because there is no user_id to scope the
+      // limit to. The FCM_TOKEN_RETENTION_DAYS sweep is the long-term backstop.
       if (userId !== null) {
         const count = await db.countDevicesByUserId(userId)
         if (count >= config.fcm.maxDevicesPerUser) {

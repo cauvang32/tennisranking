@@ -42,7 +42,7 @@ import {
 } from './middleware/rate-limiter.js'
 import { buildAuthMiddleware, invalidateTokenVersionCache } from './middleware/auth.js'
 import { privateApiCacheControl } from './middleware/api-cache-control.js'
-import { createTimeoutMiddleware } from './utils/async-handler.js'
+import { createTimeoutMiddleware, mapDatabaseError, sendError } from './utils/async-handler.js'
 import RedisCache from './lib/redis-cache.js'
 import TennisDatabase from './databases/postgresql/index.js'
 import { createPushSender } from './lib/push-sender.js'
@@ -603,6 +603,14 @@ app.use((err, _req, res, _next) => {
   if (err?.name === 'MulterError' || /Invalid image type|content does not match an allowed image/i.test(err?.message || '')) {
     console.warn('Upload rejected:', err.message)
     if (!res.headersSent) return res.status(400).json({ error: err.message || 'Invalid upload' })
+  }
+  // Out-of-range ids and impossible dates reach Postgres as SQLSTATE 22xxx/23xxx
+  // and used to be reported — and logged — as server faults. They are client
+  // mistakes; the driver text is kept out of the response on purpose.
+  const dbError = mapDatabaseError(err)
+  if (dbError) {
+    console.warn(`Client-caused database error (${err?.code}): ${_req.method} ${_req.path}`)
+    if (!res.headersSent) return sendError(res, dbError.status, dbError.message, dbError.code)
   }
   console.error('Unhandled error:', err)
   if (!res.headersSent) res.status(500).json({ error: 'Internal server error' })

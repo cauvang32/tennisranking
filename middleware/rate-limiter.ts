@@ -120,7 +120,18 @@ export const buildRateLimitKey = (req, userAwareKey) =>
 
 // ── Limiter factory ─────────────────────────────────────────────────────────
 
-const createProxyAwareRateLimiter = ({ storePrefix, essential = false, userAwareKey = false, ...options }) => {
+// failClosed decides what happens when the Redis store is unreachable.
+// It is deliberately separate from `essential`: `essential` also makes a
+// limiter survive DISABLE_RATE_LIMITING (an operator escape hatch), so
+// overloading it would mean an operator could not turn the limiter off
+// without also changing its outage behaviour.
+const createProxyAwareRateLimiter = ({
+  storePrefix,
+  essential = false,
+  failClosed = essential,
+  userAwareKey = false,
+  ...options
+}) => {
   if (config.rateLimit.disabled && !essential) {
     return (_req, _res, next) => next()
   }
@@ -148,15 +159,19 @@ const createProxyAwareRateLimiter = ({ storePrefix, essential = false, userAware
     // requests are BLOCKED when Redis is down, preventing brute-force attacks
     // during outages. Non-essential limiters are fail-open: requests pass through
     // to avoid a total site outage when Redis is temporarily unavailable.
-    passOnStoreError: !essential,
+    passOnStoreError: !failClosed,
     // Route middleware that runs after checkAuth can use a stable account key.
     // This prevents a busy household, office, or reverse proxy from making
     // authenticated users share one small IP-based allowance.
     keyGenerator: (req) => buildRateLimitKey(req, userAwareKey),
+    // /api/csp-report is NOT skipped: it is anonymous, CSRF-exempt and takes a
+    // JSON body, so it needs its own cspReportLimiter. Listing it here made
+    // every limiter built by this factory — including cspReportLimiter itself —
+    // skip the endpoint, leaving it completely unlimited (measured live:
+    // 60/60 requests accepted, no 429).
     skip: (req) =>
       req.path === '/api/health' ||
       req.path === '/health' ||
-      req.path === '/api/csp-report' ||
       /\.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf)$/.test(req.path),
     handler: (req, res, _next, opts) => {
       const clientIP = getRealClientIP(req)
@@ -175,12 +190,12 @@ const createProxyAwareRateLimiter = ({ storePrefix, essential = false, userAware
 const wm = config.rateLimit.windowMs
 
 export const generalLimiter = createProxyAwareRateLimiter({
-  windowMs: wm, limit: config.rateLimit.maxRequests, storePrefix: 'general',
+  windowMs: wm, limit: config.rateLimit.maxRequests, storePrefix: 'general', failClosed: true,
   message: { error: 'Too many requests from this IP, please try again later.' }
 })
 
 export const apiLimiter = createProxyAwareRateLimiter({
-  windowMs: wm, limit: config.rateLimit.apiMax, storePrefix: 'api',
+  windowMs: wm, limit: config.rateLimit.apiMax, storePrefix: 'api', failClosed: true,
   message: { error: 'Too many API requests from this IP, please try again later.' }
 })
 
@@ -209,9 +224,16 @@ export const refreshLimiter = createProxyAwareRateLimiter({
 // covers many open tabs plus post-restore reloads; the frontend debounces
 // version-driven reloads, and the dynamic CPU/RAM scaler still tightens the
 // limit under load. Anonymous traffic stays tightly bounded.
+//
+// Both numbers come from config so RATE_LIMIT_ANONYMOUS_MAX /
+// RATE_LIMIT_AUTHENTICATED_MAX actually mean something — they were previously
+// hardcoded to 120/600, which silently overrode an operator-set
+// RATE_LIMIT_ANONYMOUS_MAX. Authenticated traffic keeps a 3x multiplier because
+// /api/init is the reload-heavy endpoint (one call per tab plus every SSE
+// version change), so the plain per-user allowance would be too tight.
 export const initLimiter = createProxyAwareRateLimiter({
   windowMs: 60 * 1000,
-  limit: (req) => req.user ? 600 : 120,
+  limit: (req) => req.user ? config.rateLimit.authenticatedMax * 3 : config.rateLimit.anonymousMax,
   storePrefix: 'init',
   userAwareKey: true,
   message: { error: 'Too many init requests. Please slow down.' }
@@ -241,15 +263,23 @@ export const exportLimiter = createProxyAwareRateLimiter({
   message: { error: 'Too many export requests from this IP, please try again later.' }
 })
 
+// Critical/expensive operations: backup, restore, and the paid AI screenshot
+// parse. Keyed per ACCOUNT (every route using it is authenticated) so a shared
+// NAT or office connection cannot spend — or be blocked by — someone else's
+// paid-call budget, and fail-closed so the quota cannot evaporate the moment
+// Redis is unreachable.
 export const criticalLimiter = createProxyAwareRateLimiter({
   windowMs: 60 * 60 * 1000, limit: 10, storePrefix: 'critical',
+  userAwareKey: true, failClosed: true,
   message: { error: 'Critical operation limit exceeded. Please wait 1 hour before trying again.' }
 })
 
 // R4: CSP report endpoint limiter — 30 requests per minute per IP.
 // Prevents log flooding via crafted CSP violation reports.
+// failClosed: this is the endpoint whose whole purpose is to bound log volume,
+// so letting it run uncapped during a Redis outage defeats it.
 export const cspReportLimiter = createProxyAwareRateLimiter({
-  windowMs: 60 * 1000, limit: 30, storePrefix: 'csp-report',
+  windowMs: 60 * 1000, limit: 30, storePrefix: 'csp-report', failClosed: true,
   message: { error: 'Too many CSP reports. Please try again later.' }
 })
 
@@ -257,6 +287,7 @@ export const cspReportLimiter = createProxyAwareRateLimiter({
 export const smartApiLimiter = createProxyAwareRateLimiter({
   windowMs: wm,
   storePrefix: 'smart-api',
+  failClosed: true,
   limit: (req) => {
     if (req.user && req.user.role === 'admin') return config.rateLimit.authenticatedMax * 2
     if (req.user) return config.rateLimit.authenticatedMax

@@ -5,6 +5,7 @@ import config from '../config/env.js'
 import { resolveUploadPath } from '../lib/upload-storage.js'
 import { HIGHLIGHT_ANIMATIONS, type SeasonHighlight } from '../shared/domain.js'
 import { asyncHandler } from '../utils/async-handler.js'
+import { withUploadMetaHidden } from '../utils/season-visibility.js'
 
 export const createSeasonRouter = ({
   db,
@@ -28,7 +29,7 @@ export const createSeasonRouter = ({
       () => db.getSeasons(50)
     )
     if (!config.isProduction) res.set('Redis-Cache', cacheHit ? 'HIT' : 'MISS')
-    res.json(sanitizeResponse(seasons))
+    res.json(sanitizeResponse(withUploadMetaHidden(seasons, Boolean(req.user))))
   }))
 
   router.get('/active', checkAuth, asyncHandler(async (req, res) => {
@@ -37,7 +38,7 @@ export const createSeasonRouter = ({
       () => db.getActiveSeasons()
     )
     if (!config.isProduction) res.set('Redis-Cache', cacheHit ? 'HIT' : 'MISS')
-    res.json(sanitizeResponse(seasons))
+    res.json(sanitizeResponse(withUploadMetaHidden(seasons, Boolean(req.user))))
   }))
 
   router.get('/active-one', checkAuth, asyncHandler(async (req, res) => {
@@ -46,7 +47,7 @@ export const createSeasonRouter = ({
       () => db.getActiveSeason()
     )
     if (!config.isProduction) res.set('Redis-Cache', cacheHit ? 'HIT' : 'MISS')
-    res.json(sanitizeResponse(activeSeason))
+    res.json(sanitizeResponse(withUploadMetaHidden(activeSeason, Boolean(req.user))))
   }))
 
   // Get players assigned to a specific season

@@ -90,8 +90,10 @@ export const globalCSRFProtection = (req, res, next) => {
   // Skip CSRF for non-authenticated users on logout
   if (matchesApiRoute(req, '/api/auth/logout') && !req.cookies.authToken) return next()
 
-  // Skip CSRF for unauthenticated device registration
-  if (matchesApiRoute(req, '/api/devices/register') && !req.cookies.authToken) return next()
+  // No exemption for /api/devices/register: it used to be skipped for callers
+  // without an authToken cookie because the route accepted anonymous writes.
+  // The route now requires an editor session, which can always present the
+  // csrfToken handed out by POST /api/auth/login or GET /api/auth/status.
 
   // Extract the authenticated user from the auth token for CSRF verification.
   // `req.user` is not set yet at this point (route-level authenticateToken runs

@@ -438,14 +438,16 @@ export default class RedisCache extends EventEmitter {
   isStartupCacheKey(key) {
     // Direct match
     if (this.startupCacheKeys.has(key)) return true
-    
+
     // Check for dynamic startup keys (e.g., rankings:season:{id} for active season)
     if (key.startsWith('rankings:season:')) return true
-    
-    // Date-specific rankings and matches are also permanent startup cache
-    if (key.startsWith('rankings:date:')) return true
-    if (key.startsWith('matches:date:')) return true
-    
+
+    // Date-scoped keys (rankings:date:*, matches:date:*) are deliberately NOT
+    // permanent. Their key space is driven by the URL a visitor requests
+    // (/api/rankings/date/<anything>), so treating them as permanent let every
+    // distinct anonymous request add a key that no eviction would ever remove.
+    // They are cold data behind a 24h TTL, repopulated on demand and reloaded
+    // by the preload interval, so expiring them costs one query at most.
     return false
   }
 

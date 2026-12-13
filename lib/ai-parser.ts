@@ -17,6 +17,47 @@ const AI_PROBE_TIMEOUT_MS = 10000
 const AI_REQUEST_TIMEOUT_MS = Number(process.env.AI_REQUEST_TIMEOUT_MS) || 60000
 const MAX_MATCH_COUNT = 50
 
+// One screenshot parse fans out to up to three sequential paid calls (count,
+// extract, and a retry without the response_format hint). The provider is an
+// external service, so an accepted response body must not be buffered without a
+// limit: `response.json()` allocates the whole body first and only then parses.
+const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024
+
+/**
+ * Read a provider response body as text with a hard byte cap.
+ *
+ * The declared Content-Length is checked first so an oversized answer is refused
+ * before any buffering, and the stream is read incrementally so an endpoint that
+ * lies about its length (or streams chunked) still cannot allocate an unbounded
+ * buffer in the request thread.
+ */
+async function readBoundedText(response: any): Promise<string> {
+  const declared = Number(response.headers?.get('content-length'))
+  if (Number.isFinite(declared) && declared > MAX_AI_RESPONSE_BYTES) {
+    throw new Error(`AI response too large (${declared} bytes)`)
+  }
+  const reader = response.body?.getReader?.()
+  if (!reader) return await response.text()
+
+  const chunks: Buffer[] = []
+  let total = 0
+  for (; ;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value?.byteLength ?? 0
+    if (total > MAX_AI_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => {})
+      throw new Error(`AI response exceeded ${MAX_AI_RESPONSE_BYTES} bytes`)
+    }
+    chunks.push(Buffer.from(value))
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+async function readBoundedJson(response: any): Promise<any> {
+  return JSON.parse(await readBoundedText(response))
+}
+
 const MATCH_ITEM_SCHEMA = {
   type: 'object',
   properties: {
@@ -223,12 +264,15 @@ const getApiFormat = async () => {
  */
 export async function parseImageMatches(base64Image, options: { signal?: AbortSignal } = {}) {
   const format = await getApiFormat()
-  const createRequestSignal = () => {
-    const timeoutSignal = AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS)
-    return options.signal
-      ? AbortSignal.any([options.signal, timeoutSignal])
-      : timeoutSignal
-  }
+  // One deadline for the whole parse, not one per upstream call. This path makes
+  // up to three sequential paid requests, and a fresh AI_REQUEST_TIMEOUT_MS timer
+  // per request let a single screenshot hold the socket for roughly three times
+  // the budget — past the reverse proxy's own timeout, so the browser had already
+  // received a 504 while the money continued to be spent.
+  const parseDeadline = AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS)
+  const createRequestSignal = () => options.signal
+    ? AbortSignal.any([options.signal, parseDeadline])
+    : parseDeadline
 
   let response
   let expectedMatchCount = null
@@ -284,7 +328,7 @@ export async function parseImageMatches(base64Image, options: { signal?: AbortSi
     let supportsJsonSchema = true
 
     if (countResponse.ok) {
-      const countData = await countResponse.json()
+      const countData = await readBoundedJson(countResponse)
       expectedMatchCount = parseMatchCount(countData)
       if (!Number.isInteger(expectedMatchCount) ||
           expectedMatchCount < 0 || expectedMatchCount > MAX_MATCH_COUNT) {
@@ -362,7 +406,7 @@ export async function parseImageMatches(base64Image, options: { signal?: AbortSi
   }
 
   if (!response.ok) {
-    const text = await response.text()
+    const text = await readBoundedText(response)
     // C4: Sanitize error text — truncate and strip potential API key prefixes
     // that the provider might echo back (e.g. "Invalid key: sk-proj-abc123...")
     const sanitized = text.substring(0, 100)
@@ -370,7 +414,7 @@ export async function parseImageMatches(base64Image, options: { signal?: AbortSi
     throw new Error(`AI API error ${response.status}: ${sanitized}`)
   }
 
-  const data = await response.json()
+  const data = await readBoundedJson(response)
   const parsed = parseMatchesResponse(data)
 
   if (!parsed.matches || !Array.isArray(parsed.matches)) {
@@ -397,7 +441,7 @@ async function isResponseFormatRejection(response) {
 
   let errorText = ''
   try {
-    errorText = (await response.clone().text()).slice(0, 1000).toLowerCase()
+    errorText = (await readBoundedText(response.clone())).slice(0, 1000).toLowerCase()
   } catch {}
 
   return [

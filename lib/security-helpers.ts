@@ -63,9 +63,10 @@ export const createSecurityHelpers = ({
   if (!jwtSecret) throw new Error('jwtSecret is required')
   if (!csrfSecret) throw new Error('csrfSecret is required')
 
-  // Pre-compute scrypt key once at startup (scrypt is intentionally slow ~100ms)
-  const jwtKey = crypto.scryptSync(jwtSecret, 'jwt-salt', 32)
-
+  // The scrypt-derived JWT encryption key used to be computed here; it moved to
+  // lib/jwt-encryption.ts together with the AES-GCM helpers, and this module keeps
+  // only the cookie/CSRF plumbing. The guard stays: a missing secret must fail at
+  // startup, not on the first login.
   const withCookieDefaults = (options = {}) => ({
     ...cookieDefaults,
     path: '/',
@@ -83,20 +84,16 @@ export const createSecurityHelpers = ({
     })
   }
 
-  const generateSessionId = () => crypto.randomBytes(32).toString('base64url')
-
-  const deriveCSRFSecret = (sessionId) => {
-    if (!sessionId) {
-      throw new Error('Session ID is required for CSRF secret derivation')
-    }
-    return crypto.createHmac('sha256', csrfSecret).update(sessionId).digest('base64')
-  }
-
   // Identity must resolve exactly like middleware/csrf.ts does: the global CSRF
   // middleware verifies against its own derivation, so any divergence here hands
   // out a token the middleware then rejects. Env-based accounts (admin/editor)
   // carry id: null, and falling back to 'anonymous' for them gave the two most
   // privileged accounts the same secret as any anonymous visitor.
+  //
+  // The `csrfSessionId` machinery that used to sit beside this function
+  // (generateSessionId / deriveCSRFSecret / issueCSRFCookie / ensureCSRFCookie /
+  // regenerateSession / verifyCSRFToken) was dead — no such cookie is set or read
+  // anywhere — and it is what the mobile handoff doc described as a requirement.
   const deriveCSRFSecretFromUser = (user) => {
     const identity = user?.id ?? user?.username ?? 'anonymous'
     return crypto.createHmac('sha256', csrfSecret)
@@ -104,82 +101,10 @@ export const createSecurityHelpers = ({
       .digest('base64')
   }
 
-  const encryptJWT = (token) => {
-    const iv = crypto.randomBytes(12) // 96-bit IV for GCM
-    const cipher = crypto.createCipheriv('aes-256-gcm', jwtKey, iv)
-
-    let encrypted = cipher.update(token, 'utf8', 'hex')
-    encrypted += cipher.final('hex')
-    const authTag = cipher.getAuthTag().toString('hex')
-    return `${iv.toString('hex')}:${encrypted}:${authTag}`
-  }
-
-  const decryptJWT = (encryptedToken) => {
-    try {
-      const parts = encryptedToken.split(':')
-      // Legacy CBC format removed — all tokens have been rotated to GCM.
-      if (parts.length !== 3) throw new Error('Invalid encrypted token format')
-      const [ivHex, encrypted, authTagHex] = parts
-      if (!ivHex || !encrypted || !authTagHex) throw new Error('Invalid token format')
-      const decipher = crypto.createDecipheriv('aes-256-gcm', jwtKey, Buffer.from(ivHex, 'hex'))
-      decipher.setAuthTag(Buffer.from(authTagHex, 'hex'))
-      let decrypted = decipher.update(encrypted, 'hex', 'utf8')
-      decrypted += decipher.final('utf8')
-      return decrypted
-    } catch (error) {
-      console.error('JWT decryption failed:', error)
-      return null
-    }
-  }
-
-  const issueCSRFCookie = (res, sessionId) => {
-    res.cookie('csrfSessionId', sessionId, withCookieDefaults({
-      httpOnly: true,
-      maxAge: 24 * 60 * 60 * 1000
-    }))
-  }
-
-  const ensureCSRFCookie = (req, res) => {
-    let sessionId = req.cookies.csrfSessionId
-    if (!sessionId) {
-      sessionId = generateSessionId()
-      issueCSRFCookie(res, sessionId)
-    }
-    return sessionId
-  }
-
-  // Session fixation protection: regenerate session ID after authentication
-  const regenerateSession = (res) => {
-    const newSessionId = generateSessionId()
-    issueCSRFCookie(res, newSessionId)
-    return newSessionId
-  }
-
-  // Timing-safe CSRF token verification wrapper
-  const verifyCSRFToken = (token, secret, tokensLib) => {
-    if (!token || !secret) return false
-    try {
-      // Verify using library (handles crypto) with timing normalization
-      const isValid = tokensLib.verify(secret, token)
-      const expectedToken = tokensLib.create(secret)
-      const timingMatch = timingSafeCompare(token, expectedToken)
-      return isValid && timingMatch
-    } catch {
-      return false
-    }
-  }
-
   return {
     withCookieDefaults,
     clearCookieAllPaths,
-    deriveCSRFSecret,
     deriveCSRFSecretFromUser,
-    encryptJWT,
-    decryptJWT,
-    generateSessionId,
-    ensureCSRFCookie,
-    regenerateSession,
-    verifyCSRFToken,
     timingSafeCompare
   }
 }

@@ -51,8 +51,12 @@ export function readToken(encryptedOrRaw) {
     }
 
     return null // unrecognized format
-  } catch (error) {
-    console.error('readToken migration failed:', error.message)
+  } catch {
+    // The input is an attacker-supplied cookie, and a malformed IV or auth tag
+    // makes node quote the offending bytes (`unable to authenticate … for 'aa'`).
+    // Failure here is expected for stale or forged tokens, so log a fixed string
+    // instead of copying attacker-controlled text into the log stream.
+    console.warn('readToken: token could not be decrypted — treated as signed out')
     return null
   }
 }

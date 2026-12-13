@@ -485,7 +485,11 @@ export async function getLogStats(hours = 24) {
     for (const entry of recentLines) {
       const method = entry.method || ''
       const path = entry.path || ''
-      const ip = entry.ip || entry.clientIp || ''
+      // Entries are written with `clientIP` (see the log-entry builder); the
+      // names tried first here never existed, so every request collapsed into
+      // one blank key and `uniqueIPs` reported 1 no matter how many hosts had
+      // connected.
+      const ip = entry.clientIP || entry.ip || entry.clientIp || ''
       const status = entry.statusCode || entry.status || 0
 
       if (method) ipCount[ip] = (ipCount[ip] || 0) + 1

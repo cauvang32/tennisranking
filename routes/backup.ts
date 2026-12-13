@@ -4,7 +4,7 @@ import crypto from 'crypto'
 import bcrypt from 'bcrypt'
 import multer from 'multer'
 import { body } from 'express-validator'
-import { join } from 'path'
+import { join, basename } from 'path'
 import { createReadStream } from 'fs'
 import { unlink, writeFile } from 'fs/promises'
 import config from '../config/env.js'
@@ -633,8 +633,14 @@ export const createBackupRouter = ({
       if (!upload || upload.size === 0) {
         return res.status(400).json({ error: 'No backup file uploaded' })
       }
-      const isJson = /\.json$/i.test(upload.originalname || '')
-      const isBinary = /\.(dump|sql)$/i.test(upload.originalname || '')
+      // `originalname` is whatever the uploader's browser sent: it may contain
+      // path separators, control characters, or newlines, and it is interpolated
+      // into the audit line below — an unsanitized value forges pm2 log entries.
+      const uploadName = basename(String(upload.originalname || 'upload'))
+        .replace(/[^\w.()\-,+ ]/g, '_')
+        .slice(0, 120)
+      const isJson = /\.json$/i.test(uploadName)
+      const isBinary = /\.(dump|sql)$/i.test(uploadName)
       if (!isJson && !isBinary) {
         return res.status(400).json({ error: 'Unsupported backup file type (expected .json, .dump, or .sql)' })
       }
@@ -648,7 +654,12 @@ export const createBackupRouter = ({
       }
       const currentUserId = req.user.id
       const currentUsername = req.user.username
-      console.log(`📥 FILE RESTORE (${isJson ? 'json' : 'file'}) requested by ${currentUsername}: ${upload.originalname} (${upload.size} bytes)`)
+      // pg_restore / Postgres error text names container paths, the role it
+      // connected as and the objects it touched, so it is a fingerprint of the
+      // deployment. The operator gets the full text in the log under this id; the
+      // caller only ever sees the id.
+      const restoreId = crypto.randomBytes(4).toString('hex')
+      console.log(`📥 FILE RESTORE [${restoreId}] (${isJson ? 'json' : 'file'}) requested by ${currentUsername}: ${uploadName} (${upload.size} bytes)`)
 
       // ── Legacy JSON backup (.json) → shared JSON restore transaction ──────
       if (isJson) {
@@ -672,8 +683,8 @@ export const createBackupRouter = ({
           console.log('✅ JSON restore completed')
           res.json({ success: true, message: 'Database restored from JSON backup', restored })
         } catch (error) {
-          console.error('❌ JSON restore failed (rolled back):', error.message)
-          res.status(500).json({ error: 'JSON restore failed; the transaction was rolled back, current data is intact.', details: error.message })
+          console.error(`❌ JSON restore failed [${restoreId}] (rolled back):`, error.message)
+          res.status(500).json({ error: 'JSON restore failed; the transaction was rolled back, current data is intact.', restoreId })
         }
         return
       }
@@ -682,7 +693,10 @@ export const createBackupRouter = ({
       const tempName = `restore_${Date.now()}`
       const filePath = join(config.backupRoot, tempName + '.dump')
       try {
-        await writeFile(filePath, upload.buffer)
+        // The upload is a full copy of the database and lives under BACKUP_ROOT
+        // (inside the checkout by default) for the whole restore, so it is created
+        // 0600 like the pg_dump files rather than the 0644 umask default.
+        await writeFile(filePath, upload.buffer, { mode: 0o600 })
         // Validate the archive BEFORE any destructive step: pg_restore crashes
         // on a truncated archive and the clear is one-way, so a corrupt upload
         // must be rejected while the current data is still intact.
@@ -703,8 +717,21 @@ export const createBackupRouter = ({
         console.log('✅ File restore completed')
         res.json({ success: true, message: 'Database restored from dump file', warnings: warnings || undefined })
       } catch (error) {
-        console.error('❌ File restore failed (rolled back):', error.message)
-        res.status(500).json({ error: 'Restore failed and was rolled back; your current data is intact.', details: error.message })
+        if (error?.code === 'RESTORE_IN_PROGRESS') {
+          // Not a failure: the previous attempt is still running (an edge 504 makes
+          // a healthy restore look failed), and its pg_restore --clean still holds
+          // the tables. Nothing was written by this request.
+          console.warn(`⚠️ File restore [${restoreId}] refused — another restore holds the lock`)
+          return res.status(409).json({
+            error: 'Một lượt khôi phục khác đang chạy. Hãy chờ lượt đó kết thúc rồi thử lại.',
+            restoreId
+          })
+        }
+        console.error(`❌ File restore failed [${restoreId}] (rolled back):`, error.message)
+        res.status(500).json({
+          error: 'Restore failed and was rolled back; your current data is intact.',
+          restoreId
+        })
       } finally {
         await unlink(filePath).catch(() => {})
       }

@@ -5,6 +5,12 @@ import { mkdir, chmod } from 'fs/promises'
 import { join } from 'path'
 import config from '../../config/env.js'
 
+// Session-scoped advisory-lock key guarding a restore. hashtext() maps this label
+// onto the bigint pg_try_advisory_lock expects, so the lock is namespaced by name
+// rather than by an arbitrary magic number that could collide with another lock in
+// the cluster.
+const RESTORE_ADVISORY_KEY = 'tennis-file-restore'
+
 // Role used for pg_dump/pg_restore. DB_USER is the schema owner and in this
 // deployment a Postgres superuser, and an uploaded .dump is replayed with that
 // role's rights — superuser reaches COPY ... PROGRAM, lo_export and ALTER
@@ -166,6 +172,33 @@ export class BackupMethods extends DatabaseCore {
   // separately by the caller's bulk-mode flag (db.notifyBulkTx()).
   // The handler must call testDumpArchive() first and refuse to proceed on failure.
   async restoreDatabase(filePath: string): Promise<string | null> {
+    // Two restores must never overlap: pg_restore --clean drops and recreates every
+    // table, so a second concurrent --clean sees objects vanish underneath it — and
+    // an edge 504 (F-9) makes the first attempt look like it failed, which is exactly
+    // how an operator starts the second. The lock is a Postgres advisory lock, taken
+    // on its own pooled connection for the whole spawn, because advisory locks belong
+    // to the session that took them and this guard must also hold across the two PM2
+    // workers (a process-local flag would not).
+    const lockClient = await this.pool.connect()
+    let locked = false
+    try {
+      const lockRow = await lockClient.query('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [RESTORE_ADVISORY_KEY])
+      locked = lockRow.rows?.[0]?.locked === true
+      if (!locked) {
+        const busy: Error & { code?: string } = new Error('Another restore is already running')
+        busy.code = 'RESTORE_IN_PROGRESS'
+        throw busy
+      }
+      return await this._restoreDump(filePath)
+    } finally {
+      if (locked) {
+        await lockClient.query('SELECT pg_advisory_unlock(hashtext($1))', [RESTORE_ADVISORY_KEY]).catch(() => {})
+      }
+      lockClient.release()
+    }
+  }
+
+  async _restoreDump(filePath: string): Promise<string | null> {
     return new Promise<string | null>((resolvePromise, rejectPromise) => {
       const child = spawn('docker', ['exec', '-i', config.postgresContainer, ...pgRestoreArgv(this._toolRole(), this.config.database)], {
         stdio: ['pipe', 'pipe', 'pipe'],

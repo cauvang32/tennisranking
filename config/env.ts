@@ -101,11 +101,23 @@ function _readRsaKey(envName) {
     return null
   }
 }
+// README documents "RS256 when configured (HS256 fallback)". An unset path used
+// to be silent, so a deployment that expected asymmetric tokens could quietly be
+// signing with the shared JWT_SECRET. The warning above already covers
+// set-but-unreadable; this covers never-configured.
+if (!process.env.RSA_PRIVATE_KEY_PATH && !process.env.RSA_PUBLIC_KEY_PATH) {
+  console.warn('⚠️ RSA_PRIVATE_KEY_PATH / RSA_PUBLIC_KEY_PATH unset — JWT signing uses HS256 (shared secret)')
+}
 const configuredSameSite = process.env.COOKIE_SAMESITE?.toLowerCase()
 const sameSitePolicy = process.env.NODE_ENV === 'production'
   ? 'strict'
   : (['strict', 'lax', 'none'].includes(configuredSameSite) ? configuredSameSite : 'lax')
 const cookieDomain = process.env.COOKIE_DOMAIN || undefined
+
+// Read once here; the JWT algorithm below must describe what those same values
+// make the signer do, not re-read the files under different rules.
+const rsaPrivateKey = _readRsaKey('RSA_PRIVATE_KEY_PATH') || null
+const rsaPublicKey = _readRsaKey('RSA_PUBLIC_KEY_PATH') || null
 
 const config = {
   // Server
@@ -134,24 +146,20 @@ const config = {
   // RSA key pair for RS256 (asymmetric JWT signing — 2026 OWASP recommendation).
   // Store file *paths* in env; keys are read from disk at startup.
   // If either path is missing or unreadable, RS256 is disabled and HS256 is used.
-  rsaPrivateKey: _readRsaKey('RSA_PRIVATE_KEY_PATH') || null,
-  rsaPublicKey: _readRsaKey('RSA_PUBLIC_KEY_PATH') || null,
+  rsaPrivateKey,
+  rsaPublicKey,
   csrfSecret: process.env.CSRF_SECRET,
   bcryptRounds: parseInt(process.env.BCRYPT_ROUNDS) || 12, // 2^12 = 4096 work factor (OWASP min 2^10)
   jwtAccessTokenExpiry: process.env.JWT_ACCESS_TOKEN_EXPIRY || '15m',
   jwtRefreshTokenExpiry: process.env.JWT_REFRESH_TOKEN_EXPIRY || '7d',
   jwtIssuer: process.env.JWT_ISSUER || 'tennis-ranking',
   jwtAudience: process.env.JWT_AUDIENCE || 'tennis-ranking-web',
-  // Prefer RS256 (asymmetric) when valid RSA keys are provided; fall back to HS256 otherwise.
-  // Keys shorter than 200 chars are clearly invalid (just a header) — skip RS256.
-  jwtAlgorithm: (() => {
-    const priv = _readRsaKey('RSA_PRIVATE_KEY_PATH')
-    const pub = _readRsaKey('RSA_PUBLIC_KEY_PATH')
-    const privLen = (priv || '').length
-    const pubLen = (pub || '').length
-    if (privLen > 200 && pubLen > 100) return 'RS256'
-    return 'HS256'
-  })(),
+  // Which algorithm is actually in force. This must mirror
+  // lib/jwt-encryption.ts#getSigningKey, which signs with RS256 only when both
+  // keys loaded above are present. It used to re-read the two key files here and
+  // apply its own length thresholds, so this field could report RS256 while the
+  // signer was using HS256 (and every unreadable path warned twice at boot).
+  jwtAlgorithm: (rsaPrivateKey && rsaPublicKey) ? 'RS256' : 'HS256',
 
   // Cookie
   cookie: {

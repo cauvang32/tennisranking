@@ -88,6 +88,7 @@ services:
   redis:
     image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: tennis-redis
+    user: "redis"
     ports:
       - "127.0.0.1:6380:6379"
     environment:
@@ -110,9 +111,6 @@ services:
       retries: 5
     cap_drop:
       - ALL
-    cap_add:
-      - SETGID
-      - SETUID
     security_opt:
       - no-new-privileges:true
     pids_limit: 128
@@ -125,6 +123,7 @@ services:
   redis-queue:
     image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: tennis-redis-queue
+    user: "redis"
     ports:
       - "127.0.0.1:6381:6379"
     environment:
@@ -149,9 +148,6 @@ services:
       retries: 5
     cap_drop:
       - ALL
-    cap_add:
-      - SETGID
-      - SETUID
     security_opt:
       - no-new-privileges:true
     pids_limit: 128

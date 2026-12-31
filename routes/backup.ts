@@ -4,7 +4,7 @@ import crypto from 'crypto'
 import bcrypt from 'bcrypt'
 import multer from 'multer'
 import { body } from 'express-validator'
-import { join, basename, extname } from 'path'
+import { join, basename, extname, resolve, sep } from 'path'
 import { createReadStream, mkdirSync } from 'fs'
 import { chmod, readFile, unlink } from 'fs/promises'
 import config from '../config/env.js'
@@ -690,16 +690,25 @@ export const createBackupRouter = ({
     })
   )
 
+  // CWE-22 containment guard for Multer diskStorage paths inside config.backupRoot.
+  const resolvedBackupRoot = resolve(config.backupRoot)
+  const resolveBackupUploadPath = (rawPath: unknown): string | null => {
+    if (!rawPath || typeof rawPath !== 'string') return null
+    const candidate = resolve(rawPath)
+    if (!candidate.startsWith(`${resolvedBackupRoot}${sep}`)) return null
+    return candidate
+  }
+
   router.post('/restore-file',
     authenticateToken, requireAdmin, conditionalRateLimit(criticalLimiter),
     fileUpload.single('file'),
     asyncHandler(async (req, res) => {
       const upload = req.file
-      if (!upload || !upload.path || upload.size === 0) {
-        if (upload?.path) await unlink(upload.path).catch(() => {})
+      const filePath = resolveBackupUploadPath(upload?.path)
+      if (!upload || !filePath || upload.size === 0) {
+        if (filePath) await unlink(filePath).catch(() => {})
         return res.status(400).json({ error: 'No backup file uploaded' })
       }
-      const filePath = upload.path
       try {
         // Restrict uploaded dump permissions immediately (may contain hashes/data).
         await chmod(filePath, 0o600).catch(() => {})

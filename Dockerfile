@@ -7,7 +7,7 @@
 # Does NOT need: dist/, the HTTP server runtime, ecosystem.config.cjs, public/,
 #               middleware/, routes/, utils/, migrations/, data/
 
-FROM node:24.22.3-alpine AS build
+FROM node:26.15.1-alpine AS build
 
 WORKDIR /app
 COPY package*.json tsconfig*.json ./
@@ -24,7 +24,7 @@ COPY types/ ./types/
 COPY utils/ ./utils/
 RUN npm run build:server
 
-FROM node:24.22.3-alpine
+FROM node:26.15.1-alpine
 
 ENV NODE_ENV=production
 

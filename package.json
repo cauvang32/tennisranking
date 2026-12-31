@@ -90,7 +90,7 @@
     "express-session": "^1.18.1",
     "express-validator": "^7.3.1",
     "firebase-admin": "^14.6.0",
-    "helmet": "^8.3.1",
+    "helmet": "^9.0.0",
     "ioredis": "^6.1.1",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.5.0",

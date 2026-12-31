@@ -1,4 +1,5 @@
 import RedisModule from 'ioredis'
+import crypto from 'crypto'
 import { EventEmitter } from 'events'
 
 const Redis = RedisModule as unknown as new (...args: any[]) => any
@@ -76,6 +77,8 @@ export default class RedisCache extends EventEmitter {
 
     // Data version for client synchronization
     this.dataVersion = Date.now()
+    // Per-lock unique owner tokens so a slow worker can never release another worker's lock
+    this._lockTokens = new Map<string, string>()
   }
 
   log(...args) {
@@ -307,7 +310,21 @@ export default class RedisCache extends EventEmitter {
 
     try {
       this.pgClient = await pgPool.connect()
-      
+
+      // Prevent unhandled EventEmitter crashes if the Postgres connection drops
+      // (e.g. DB restart or idle TCP reset), and schedule a resubscribe.
+      this.pgClient.on('error', (err) => {
+        console.error('❌ PostgreSQL LISTEN client error:', err.message)
+        try { this.pgClient?.release(true) } catch { /* ignore */ }
+        this.pgClient = null
+        if (!this.isDisconnecting) {
+          const t = setTimeout(() => {
+            if (!this.isDisconnecting) this.subscribeToDbChanges(pgPool).catch(() => {})
+          }, 5000)
+          t.unref?.()
+        }
+      })
+
       // Subscribe to cache invalidation channel
       await this.pgClient.query('LISTEN cache_invalidation')
       
@@ -334,6 +351,10 @@ export default class RedisCache extends EventEmitter {
    */
   async handleDbChange(payload) {
     const { table, action, date, eventId } = payload
+    if (table === 'users' && action === 'TOKEN_INVALIDATE') {
+      if (payload.id) this.emit('tokenVersionInvalidate', payload.id)
+      return
+    }
     this.log('📣 DB Change:', table, action, date ? `date: ${date}` : '')
 
     // Every PM2 worker receives LISTEN/NOTIFY. Claim a transaction-scoped event
@@ -436,18 +457,14 @@ export default class RedisCache extends EventEmitter {
    * @returns {boolean} True if startup cache key
    */
   isStartupCacheKey(key) {
-    // Direct match
+    // Direct match only — bounded fixed set of ~7 keys.
     if (this.startupCacheKeys.has(key)) return true
 
-    // Check for dynamic startup keys (e.g., rankings:season:{id} for active season)
-    if (key.startsWith('rankings:season:')) return true
-
-    // Date-scoped keys (rankings:date:*, matches:date:*) are deliberately NOT
-    // permanent. Their key space is driven by the URL a visitor requests
-    // (/api/rankings/date/<anything>), so treating them as permanent let every
-    // distinct anonymous request add a key that no eviction would ever remove.
-    // They are cold data behind a 24h TTL, repopulated on demand and reloaded
-    // by the preload interval, so expiring them costs one query at most.
+    // Parameterized keys (rankings:season:*, rankings:date:*, matches:date:*)
+    // are deliberately NOT permanent. Their key space is driven by anonymous
+    // URL parameters (/api/rankings/season/<id>, /api/rankings/date/<date>),
+    // so making them permanent lets unauthenticated probes grow Redis without
+    // bound and exhaust memory under `noeviction`.
     return false
   }
 
@@ -558,17 +575,38 @@ export default class RedisCache extends EventEmitter {
   }
 
   /**
-   * Delete all keys matching a prefix pattern
+   * Delete all keys matching a prefix pattern using non-blocking SCAN + UNLINK
+   * batches (avoids blocking single-threaded Redis inside a Lua loop).
    * @param {string} pattern - Key pattern to match (without main prefix)
+   * @param {{ preserveMeta?: boolean }} options
    */
-  async invalidateByPrefix(pattern) {
+  async invalidateByPrefix(pattern, options: { preserveMeta?: boolean } = {}) {
     if (!this.isConnected) return 0
 
     try {
       const fullPattern = `${this.prefix}${pattern}*`
-      // Use atomic Lua script: SCAN + DEL in one operation
-      // This prevents race conditions where keys are added between SCAN and DEL
-      const totalDeleted = await this.client.invalidateByPrefix(fullPattern)
+      const versionKey = `${this.prefix}version`
+      const lockPrefix = `${this.prefix}lock:`
+      let cursor = '0'
+      let totalDeleted = 0
+
+      if (typeof this.client.scan === 'function') {
+        do {
+          const [nextCursor, keys] = await this.client.scan(cursor, 'MATCH', fullPattern, 'COUNT', 100)
+          cursor = String(nextCursor)
+          const filtered = options.preserveMeta
+            ? keys.filter((k: string) => k !== versionKey && !k.startsWith(lockPrefix))
+            : keys
+          if (filtered.length > 0) {
+            const removed = typeof this.client.unlink === 'function'
+              ? await this.client.unlink(...filtered)
+              : await this.client.del(...filtered)
+            totalDeleted += Number(removed) || filtered.length
+          }
+        } while (cursor !== '0')
+      } else if (typeof this.client.invalidateByPrefix === 'function') {
+        totalDeleted = await this.client.invalidateByPrefix(fullPattern)
+      }
 
       if (totalDeleted > 0) {
         this.stats.invalidations += totalDeleted
@@ -584,13 +622,13 @@ export default class RedisCache extends EventEmitter {
   }
 
   /**
-   * Clear all cache entries
+   * Clear all cache entries while preserving the monotonic `version` counter and active locks.
    */
   async clear() {
     if (!this.isConnected) return 0
 
     try {
-      const deleted = await this.invalidateByPrefix('')
+      const deleted = await this.invalidateByPrefix('', { preserveMeta: true })
       await this.incrementVersion()
       this.stats.keyCount = 0  // Reset tracked count after clearing all keys
       this.log(`🧹 Cache CLEAR: ${deleted} entries removed`)
@@ -743,10 +781,12 @@ export default class RedisCache extends EventEmitter {
 
     try {
       const lockKey = `${this.prefix}lock:${key}`
+      const ownerToken = crypto.randomUUID()
       // SET key value EX ttl NX - only set if key doesn't exist
-      const result = await this.client.set(lockKey, '1', 'EX', ttlSeconds, 'NX')
+      const result = await this.client.set(lockKey, ownerToken, 'EX', ttlSeconds, 'NX')
       const acquired = result === 'OK'
       if (acquired) {
+        this._lockTokens.set(lockKey, ownerToken)
         this.log('🔒 Lock ACQUIRED:', key, `TTL: ${ttlSeconds}s`)
       }
       return acquired
@@ -758,15 +798,19 @@ export default class RedisCache extends EventEmitter {
   }
 
   /**
-   * Release a distributed lock
+   * Release a distributed lock (only if this worker still owns the token)
    * @param {string} key - Lock key (without prefix)
    */
   async releaseLock(key) {
     if (!this.isConnected) return
 
+    const lockKey = `${this.prefix}lock:${key}`
+    const ownerToken = this._lockTokens.get(lockKey)
+    this._lockTokens.delete(lockKey)
+    if (!ownerToken) return
+
     try {
-      const lockKey = `${this.prefix}lock:${key}`
-      // Use Lua script for atomic check-and-delete to prevent releasing another worker's lock
+      // Atomic check-and-delete ensures a slow worker never releases another worker's lock
       const releaseScript = `
         if redis.call('get', KEYS[1]) == ARGV[1] then
           return redis.call('del', KEYS[1])
@@ -774,7 +818,7 @@ export default class RedisCache extends EventEmitter {
           return 0
         end
       `
-      const released = await this.client.eval(releaseScript, 1, lockKey, '1')
+      const released = await this.client.eval(releaseScript, 1, lockKey, ownerToken)
       if (released === 1) {
         this.log('🔓 Lock RELEASED:', key)
       } else {

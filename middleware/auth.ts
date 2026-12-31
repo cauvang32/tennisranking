@@ -29,11 +29,26 @@ function setCachedTokenVersion(user, value) {
   tokenVersionCache.set(`tv:${user.id}`, { value, ts: Date.now() })
 }
 
-function invalidateTokenVersionCache(userId) {
+let tokenVersionInvalidationPublisher: ((userId: number | string) => void) | null = null
+
+export function setTokenVersionInvalidationPublisher(publisher: ((userId: number | string) => void) | null) {
+  tokenVersionInvalidationPublisher = publisher
+}
+
+function invalidateLocalTokenVersionCache(userId) {
   if (userId) tokenVersionCache.delete(`tv:${userId}`)
 }
 
-export { invalidateTokenVersionCache }
+function invalidateTokenVersionCache(userId) {
+  invalidateLocalTokenVersionCache(userId)
+  if (userId && tokenVersionInvalidationPublisher) {
+    try {
+      tokenVersionInvalidationPublisher(userId)
+    } catch { /* best-effort cross-worker broadcast */ }
+  }
+}
+
+export { invalidateTokenVersionCache, invalidateLocalTokenVersionCache }
 
 export const buildAuthMiddleware = ({
   security,
@@ -82,7 +97,7 @@ export const buildAuthMiddleware = ({
           clearCookieAllPaths(res, 'refreshToken')
           return res.status(401).json({ error: 'User no longer exists' })
         }
-        if (typeof user.tokenVersion === 'number' && user.tokenVersion !== currentVersion) {
+        if (typeof user.tokenVersion !== 'number' || user.tokenVersion !== currentVersion) {
           clearCookieAllPaths(res, 'authToken')
           clearCookieAllPaths(res, 'refreshToken')
           return res.status(401).json({ error: 'Token has been revoked' })
@@ -129,8 +144,8 @@ export const buildAuthMiddleware = ({
             currentVersion = await db.getTokenVersion(user.id)
             setCachedTokenVersion(user, currentVersion)
           }
-          // null = user deleted from DB
-          if (currentVersion === null || (typeof user.tokenVersion === 'number' && user.tokenVersion !== currentVersion)) {
+          // null = user deleted from DB; missing/mismatched tokenVersion = revoked
+          if (currentVersion === null || typeof user.tokenVersion !== 'number' || user.tokenVersion !== currentVersion) {
             if (!res.headersSent) {
               clearCookieAllPaths(res, 'authToken')
               clearCookieAllPaths(res, 'refreshToken')

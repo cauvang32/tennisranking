@@ -16,18 +16,15 @@ const tokens = new csrf() as any
 
 export { tokens }
 
-// Helper to create a REUSABLE CSRF token (hash: true).
-// The ncs `csrf` package creates one-time tokens by default — each verify()
-// consumes the token. With { hash: true }, the token is hashed with a random
-// salt and can be verified multiple times. This is required for the frontend's
-// cache-and-reuse pattern.
+// `csrf@3.1.0` creates salted tokens that remain verifiable against the derived
+// user secret (create/verify take no options object — the frontend caches and
+// sends the token on each state-changing request via X-CSRF-Token).
 export function createReusableToken(secret) {
-  return tokens.create(secret, { hash: true })
+  return tokens.create(secret)
 }
 
-// Verify a reusable token. Works for both hashed (reusable) and plain tokens.
 export function verifyReusableToken(secret, token) {
-  return tokens.verify(secret, token, { hash: true })
+  return tokens.verify(secret, token)
 }
 
 /**
@@ -95,11 +92,10 @@ export const globalCSRFProtection = (req, res, next) => {
   // The route now requires an editor session, which can always present the
   // csrfToken handed out by POST /api/auth/login or GET /api/auth/status.
 
-  // Extract the authenticated user from the auth token for CSRF verification.
-  // `req.user` is not set yet at this point (route-level authenticateToken runs
-  // after this global middleware), so we replicate the minimal token extraction
-  // logic from `checkAuth` to derive the correct CSRF secret.
-  if (!req.user) {
+  // Derive the CSRF identity from the auth token without mutating `req.user`
+  // (route-level authenticateToken/checkAuth performs full revocation checks).
+  let csrfUser = req.user
+  if (!csrfUser) {
     let token = req.cookies.authToken
       || (req.headers['authorization'] && req.headers['authorization'].split(' ')[1])
 
@@ -112,7 +108,7 @@ export const globalCSRFProtection = (req, res, next) => {
         const user = verifyToken(token)
         // verifyToken returns null for invalid/expired tokens — guard before .type access
         if (user && user.type === 'access') {
-          req.user = user
+          csrfUser = user
         }
       } catch { /* invalid token — authenticateToken will reject later */ }
     }
@@ -121,7 +117,7 @@ export const globalCSRFProtection = (req, res, next) => {
   // Apply CSRF validation for all other state-changing operations
   const csrfToken = req.get('X-CSRF-Token') || req.body?._csrf
 
-  const secret = deriveCSRFSecretFromUser(req.user || { id: 'anonymous' })
+  const secret = deriveCSRFSecretFromUser(csrfUser || { id: 'anonymous' })
 
   if (!csrfToken || !verifyReusableToken(secret, csrfToken)) {
     return res.status(403).json({

@@ -7,7 +7,7 @@ export class DataMethods extends DatabaseCore {
       await client.query('BEGIN')
       // Silence per-row cache-invalidation triggers for the bulk TRUNCATE;
       // the caller publishes one notification after commit (see backup routes).
-      await client.query("SELECT set_config('tennis.cache_bulk_tx', '1', false)")
+      await client.query("SELECT set_config('tennis.cache_bulk_tx', '1', true)")
 
       // Use TRUNCATE for faster, cleaner deletion (resets sequences automatically)
       // Cup tables must be included — cups has SET NULL on season_id so it won't cascade from seasons
@@ -40,7 +40,7 @@ export class DataMethods extends DatabaseCore {
       await client.query('BEGIN')
       // Silence per-row cache-invalidation triggers for the bulk TRUNCATE;
       // the caller publishes one notification after commit (see backup routes).
-      await client.query("SELECT set_config('tennis.cache_bulk_tx', '1', false)")
+      await client.query("SELECT set_config('tennis.cache_bulk_tx', '1', true)")
 
       // Use TRUNCATE for faster deletion
       // Cup tables must be included — cups has SET NULL on season_id so it won't cascade from seasons

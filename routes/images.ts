@@ -171,20 +171,33 @@ export const createImageRouter = ({
         return
       }
 
-      const { altText = '' } = req.body || {}
+      const rawAltText = req.body?.altText
+      const altText = typeof rawAltText === 'string' ? rawAltText.trim().slice(0, 255) : ''
+
+      // CWE-22: validate containment of uploaded file path before any DB/FS operation
+      const uploadedPath = resolveAbsoluteUploadPath(req.file.path)
+      if (!uploadedPath) {
+        res.status(400).json({ error: 'Invalid upload path' })
+        return
+      }
 
       const existing = await db.getSiteImageByKey(key)
-      const storagePath = toStoredUploadPath(req.file.path)
+      const storagePath = toStoredUploadPath(uploadedPath)
 
-      await db.upsertSiteImage({
-        key,
-        filename: req.file.originalname,
-        storage_path: storagePath,
-        content_type: req.file.mimetype,
-        file_size: req.file.size,
-        alt_text: altText,
-        uploaded_by: req.user?.username || 'admin'
-      })
+      try {
+        await db.upsertSiteImage({
+          key,
+          filename: req.file.originalname,
+          storage_path: storagePath,
+          content_type: req.file.mimetype,
+          file_size: req.file.size,
+          alt_text: altText,
+          uploaded_by: req.user?.username || 'admin'
+        })
+      } catch (err) {
+        await fsPromises.unlink(uploadedPath).catch(() => {})
+        throw err
+      }
       // Delete the previous file only after the database safely references the
       // replacement. A failed DB write must not destroy the working image.
       if (existing?.storage_path && existing.storage_path !== storagePath) {

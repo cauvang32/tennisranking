@@ -168,6 +168,7 @@ const detectApiFormat = async () => {
   try {
     const resp = await fetch(probeUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: probeHeaders,
       signal: AbortSignal.timeout(AI_PROBE_TIMEOUT_MS),
       body: JSON.stringify({
@@ -177,7 +178,7 @@ const detectApiFormat = async () => {
         stream: false
       })
     })
-    const data = await resp.json()
+    const data = await readBoundedJson(resp)
     // OpenAI-compatible returns { choices: [...] }
     if (data?.choices && Array.isArray(data.choices)) return 'openai'
     // LM Studio native returns { output: "..." }
@@ -191,11 +192,12 @@ const detectApiFormat = async () => {
   try {
     const resp = await fetch(`${AI_BASE_URL}/api/v1/chat`, {
       method: 'POST',
+      redirect: 'error',
       headers: lmStudioHeaders,
       signal: AbortSignal.timeout(AI_PROBE_TIMEOUT_MS),
       body: JSON.stringify({ model: AI_MODEL, input: 'test', max_tokens: 10, stream: false })
     })
-    const data = await resp.json()
+    const data = await readBoundedJson(resp)
     if (data?.output !== undefined) return 'lmstudio'
   } catch { /* fall through */ }
 
@@ -301,6 +303,7 @@ export async function parseImageMatches(base64Image, options: { signal?: AbortSi
     const sendRequest = (payload) =>
       fetch(url, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${AI_API_KEY}`
@@ -399,6 +402,7 @@ export async function parseImageMatches(base64Image, options: { signal?: AbortSi
 
     response = await fetch(url, {
       method: 'POST',
+      redirect: 'error',
       headers,
       signal: createRequestSignal(),
       body: JSON.stringify(body)
@@ -491,9 +495,9 @@ function parseMatchesResponse(data) {
 
   const raw = candidates.find(candidate => typeof candidate === 'string' && candidate)
   if (!raw) {
-    throw new Error(`AI returned empty response. Response: ${JSON.stringify(data).substring(0, 500)}`)
+    throw new Error('AI returned empty response')
   }
-  throw new Error(`AI did not return valid matches JSON. Raw: ${raw.substring(0, 500)}`)
+  throw new Error('AI did not return valid matches JSON')
 }
 
 /**
@@ -554,48 +558,71 @@ function normalizeMatch(m) {
 }
 
 /**
- * Extract the outermost balanced JSON object or array from text.
- * Handles: markdown code fences, trailing commas, extra text.
+ * Extract the outermost balanced JSON object or array from text in strict O(n)
+ * linear time (string/escape-aware, no backtracking regexes).
  * @param {string} text
  * @returns {string|null}
  */
-function extractJSON(text) {
-  // Strip markdown code fences
-  const cleaned = text
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```\s*$/g, '')
-
-  // Find outermost balanced JSON object by counting braces
+function findBalancedBlock(input: string, openChar: '{' | '[', closeChar: '}' | ']'): string | null {
   let depth = 0
   let start = -1
-  for (let i = 0; i < cleaned.length; i++) {
-    const ch = cleaned[i]
-    if (ch === '{') {
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      if (depth > 0) inString = true
+    } else if (ch === openChar) {
       if (depth === 0) start = i
       depth++
-    } else if (ch === '}') {
+    } else if (ch === closeChar && depth > 0) {
       depth--
       if (depth === 0 && start !== -1) {
-        return cleaned.substring(start, i + 1)
+        return input.substring(start, i + 1)
       }
     }
   }
+  return null
+}
 
-  // Try balanced array
-  depth = 0; start = -1
-  for (let i = 0; i < cleaned.length; i++) {
-    const ch = cleaned[i]
-    if (ch === '[') {
-      if (depth === 0) start = i
-      depth++
-    } else if (ch === ']') {
-      depth--
-      if (depth === 0 && start !== -1) {
-        return cleaned.substring(start, i + 1)
-      }
+function extractJSON(text) {
+  // Strip outer markdown code fences without polynomial regex backtracking
+  let cleaned = String(text || '').trim()
+  if (cleaned.startsWith('```')) {
+    const firstNewline = cleaned.indexOf('\n')
+    if (firstNewline !== -1) {
+      cleaned = cleaned.slice(firstNewline + 1)
+    } else {
+      cleaned = cleaned.slice(3)
+      if (cleaned.toLowerCase().startsWith('json')) cleaned = cleaned.slice(4)
     }
+    cleaned = cleaned.trim()
+  }
+  if (cleaned.endsWith('```')) {
+    cleaned = cleaned.slice(0, -3).trim()
   }
 
-  // Last resort: simple regex
-  return cleaned.match(/\{[\s\S]*\}/)?.[0] || null
+  const balancedObj = findBalancedBlock(cleaned, '{', '}')
+  if (balancedObj) return balancedObj
+
+  const balancedArr = findBalancedBlock(cleaned, '[', ']')
+  if (balancedArr) return balancedArr
+
+  // Linear fallback without regex backtracking
+  const firstOpen = cleaned.indexOf('{')
+  const lastClose = cleaned.lastIndexOf('}')
+  if (firstOpen !== -1 && lastClose > firstOpen) {
+    return cleaned.substring(firstOpen, lastClose + 1)
+  }
+  return null
 }

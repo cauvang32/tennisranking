@@ -40,7 +40,6 @@ const startApp = (db) => new Promise<void>((resolve) => {
     checkAuth: adminAuth,
     authenticateToken: adminAuth,
     requireAdmin: adminAuth,
-    requireEditor: adminAuth,
     conditionalRateLimit: () => noopLimiter,
     createLimiter: () => noopLimiter,
     deleteLimiter: () => noopLimiter,

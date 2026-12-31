@@ -196,8 +196,11 @@ export async function streamExcelResponse(pool: Pool, sql: string, params: any[]
     const columnWidths = columns.map(col => ({ width: col.width || 15 }))
     const output = await (writeXlsxFile as any)(allRows, { columns: columnWidths }).toStream()
 
+    const safeFilename = String(filename || 'export.xlsx')
+      .replace(/["\\\r\n\x00-\x1f\x7f]/g, '_')
+      .slice(0, 120)
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`)
     output.pipe(res)
     await finished(output)
   } catch (error) {

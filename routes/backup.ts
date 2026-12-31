@@ -4,9 +4,9 @@ import crypto from 'crypto'
 import bcrypt from 'bcrypt'
 import multer from 'multer'
 import { body } from 'express-validator'
-import { join, basename } from 'path'
-import { createReadStream } from 'fs'
-import { unlink, writeFile } from 'fs/promises'
+import { join, basename, extname } from 'path'
+import { createReadStream, mkdirSync } from 'fs'
+import { chmod, readFile, unlink } from 'fs/promises'
 import config from '../config/env.js'
 
 import { asyncHandler } from '../utils/async-handler.js'
@@ -31,6 +31,36 @@ export const createBackupRouter = ({
   const router = Router()
   const largeBodyParser = express.json({ limit: '50mb' })
 
+  const MAX_JSON_UPLOAD_BYTES = 50 * 1024 * 1024 // 50 MB ceiling for JSON backups
+
+  const validateJsonBackupPayload = (backupData): string | null => {
+    if (!backupData || typeof backupData !== 'object') {
+      return 'Invalid backup file structure'
+    }
+    if (!Array.isArray(backupData.players) || !Array.isArray(backupData.seasons) || !Array.isArray(backupData.matches)) {
+      return 'Invalid backup file structure (players, seasons, and matches must be arrays)'
+    }
+    if (backupData.users !== undefined && !Array.isArray(backupData.users)) {
+      return 'Invalid backup file structure (users must be an array)'
+    }
+    if (backupData.cups !== undefined && !Array.isArray(backupData.cups)) {
+      return 'Invalid backup file structure (cups must be an array)'
+    }
+    if (backupData.matches.length > 10000) return 'Too many matches in backup (max 10000)'
+    if (backupData.players.length > 5000) return 'Too many players in backup (max 5000)'
+    if (backupData.seasons.length > 500) return 'Too many seasons in backup (max 500)'
+    if (Array.isArray(backupData.users) && backupData.users.length > 500) return 'Too many users in backup (max 500)'
+    if (Array.isArray(backupData.cups) && backupData.cups.length > 500) return 'Too many cups in backup (max 500)'
+    return null
+  }
+
+  const runWithRestoreLock = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (typeof db.withRestoreLock === 'function') {
+      return db.withRestoreLock(fn)
+    }
+    return fn()
+  }
+
   // ── Shared JSON restore transaction (used by /restore and /restore-file) ──
   // Clears cup/match/season/player rows, restores the backup payload with id
   // remapping, re-seeds the acting user, then fires one data-version bump.
@@ -44,10 +74,10 @@ export const createBackupRouter = ({
     let cupsRestored = 0, cupsSkipped = 0
     try {
       await client.query('BEGIN')
-      // Bulk mode: silences the per-row cache-invalidation triggers so this
-      // restore bumps the data version exactly once (after commit) instead of
-      // once per row — that fan-out is what tripped the /init rate limiter.
-      await client.query("SELECT set_config('tennis.cache_bulk_tx', '1', false)")
+      // Bulk mode (transaction-local): silences per-row cache-invalidation triggers
+      // so this restore bumps the data version exactly once after commit and the
+      // flag automatically resets on COMMIT/ROLLBACK before connection reuse.
+      await client.query("SELECT set_config('tennis.cache_bulk_tx', '1', true)")
 
       // Clear existing data (within transaction) — cup tables first due to FK dependencies
       await client.query('DELETE FROM cup_advancements')
@@ -279,9 +309,6 @@ export const createBackupRouter = ({
       console.error('❌ Restore failed, transaction rolled back:', error.message)
       throw error
     } finally {
-      // Session GUCs revert when the transaction ends; reset defensively
-      // before the pooled client is reused.
-      await client.query("SELECT set_config('tennis.cache_bulk_tx', '0', false)").catch(() => {})
       client.release()
     }
 
@@ -323,7 +350,7 @@ export const createBackupRouter = ({
 
   // ── Full Restore (JSON) ───────────────────────────────────────────────────
   router.post('/restore',
-    authenticateToken, requireAdmin, largeBodyParser,
+    authenticateToken, requireAdmin, conditionalRateLimit(criticalLimiter), largeBodyParser,
     asyncHandler(async (req, res) => {
       const backupData = req.body
       const currentUsername = req.user.username
@@ -339,24 +366,26 @@ export const createBackupRouter = ({
         })
       }
 
-      if (!backupData.players || !backupData.seasons || !backupData.matches) {
-        return res.status(400).json({ error: 'Invalid backup file structure' })
-      }
-
-      // CWE-400: Limit restore payload size to prevent DoS via massive payloads
-      if (backupData.matches.length > 10000) {
-        return res.status(400).json({ error: 'Too many matches in backup (max 10000)' })
-      }
-      if (backupData.players.length > 5000) {
-        return res.status(400).json({ error: 'Too many players in backup (max 5000)' })
+      const payloadError = validateJsonBackupPayload(backupData)
+      if (payloadError) {
+        return res.status(400).json({ error: payloadError })
       }
 
       const hasUsers = backupData.users && backupData.users.length > 0
       const hasCups = backupData.cups && backupData.cups.length > 0
       console.log(`📊 Restoring: ${backupData.players.length} players, ${backupData.seasons.length} seasons, ${backupData.matches.length} matches${hasUsers ? `, ${backupData.users.length} users` : ''}${hasCups ? `, ${backupData.cups.length} cups` : ''}`)
 
-      const restored = await executeJsonRestore(backupData, currentUserId, currentUsername)
-      res.json({ success: true, message: 'Data restored successfully', restored, timestamp: formatSecureTimestamp() })
+      try {
+        const restored = await runWithRestoreLock(() => executeJsonRestore(backupData, currentUserId, currentUsername))
+        res.json({ success: true, message: 'Data restored successfully', restored, timestamp: formatSecureTimestamp() })
+      } catch (error) {
+        if (error?.code === 'RESTORE_IN_PROGRESS') {
+          return res.status(409).json({
+            error: 'Một lượt khôi phục khác đang chạy. Hãy chờ lượt đó kết thúc rồi thử lại.'
+          })
+        }
+        throw error
+      }
     })
   )
 
@@ -402,8 +431,8 @@ export const createBackupRouter = ({
       const client = await db.pool.connect()
       try {
         await client.query('BEGIN')
-        // Bulk mode: silences per-row cache-invalidation triggers (see /restore).
-        await client.query("SELECT set_config('tennis.cache_bulk_tx', '1', false)")
+        // Bulk mode (transaction-local): silences per-row cache-invalidation triggers.
+        await client.query("SELECT set_config('tennis.cache_bulk_tx', '1', true)")
 
         if (clearExisting) {
           await client.query('DELETE FROM cup_advancements')
@@ -581,46 +610,82 @@ export const createBackupRouter = ({
         })
       }
       console.log(`⚠️ CLEAR ALL DATA requested by user: ${req.user.username}`)
-      await db.clearAllData()
-      // clearAllData runs in bulk mode (row triggers silenced) — publish the
-      // single commit notification so clients refresh exactly once.
-      await db.notifyBulkTx()
-      await rankingsCache.clear()
+      try {
+        await runWithRestoreLock(async () => {
+          await db.clearAllData()
+          // clearAllData runs in bulk mode (row triggers silenced) — publish the
+          // single commit notification so clients refresh exactly once.
+          await db.notifyBulkTx()
+          await rankingsCache.clear()
+        })
+      } catch (error) {
+        if (error?.code === 'RESTORE_IN_PROGRESS') {
+          return res.status(409).json({
+            error: 'Một lượt khôi phục khác đang chạy. Hãy chờ lượt đó kết thúc rồi thử lại.'
+          })
+        }
+        throw error
+      }
       console.log('✅ All data cleared successfully')
       res.json({ success: true, message: 'All data cleared successfully', timestamp: formatSecureTimestamp() })
     })
   )
 
   // ── Database file backup / restore (pg_dump custom format) ─────────────
-  // The .dump is self-describing: restoring it into a blank database recreates
-  // schema (tables, indexes, triggers, sequences) AND data, so it is the
-  // recommended full-disaster-recovery artifact. The JSON /backup above is a
-  // human-readable legacy backup: /restore-file accepts .json uploads and
-  // restores them via the same shared JSON restore transaction.
+  // Stream uploads straight to disk under config.backupRoot (mode 0700) using
+  // UUID filenames instead of buffering up to 500 MB in Node.js heap RAM.
+  const ALLOWED_BACKUP_EXTS = new Set(['.json', '.dump', '.sql'])
   const fileUpload = multer({
-    storage: multer.memoryStorage(),
-    limits: { fileSize: 500 * 1024 * 1024 } // 500 MB
+    storage: multer.diskStorage({
+      destination: (_req, _file, cb) => {
+        try {
+          mkdirSync(config.backupRoot, { recursive: true, mode: 0o700 })
+          cb(null, config.backupRoot)
+        } catch (err) {
+          cb(err as Error, config.backupRoot)
+        }
+      },
+      filename: (_req, file, cb) => {
+        const ext = extname(basename(String(file.originalname || ''))).toLowerCase()
+        const safeExt = ALLOWED_BACKUP_EXTS.has(ext) ? ext : '.bin'
+        cb(null, `restore_${crypto.randomUUID()}${safeExt}`)
+      }
+    }),
+    fileFilter: (_req, file, cb) => {
+      const ext = extname(basename(String(file.originalname || ''))).toLowerCase()
+      if (!ALLOWED_BACKUP_EXTS.has(ext)) {
+        return cb(new Error('Unsupported backup file type (expected .json, .dump, or .sql)'))
+      }
+      cb(null, true)
+    },
+    limits: { fileSize: 500 * 1024 * 1024, files: 1 } // 500 MB
   })
 
   router.get('/backup-file',
     authenticateToken, requireAdmin, conditionalRateLimit(criticalLimiter),
     asyncHandler(async (req, res) => {
-      console.log(`💾 DUMP requested by user: ${req.user.username}`)
+      const backupId = crypto.randomBytes(4).toString('hex')
+      console.log(`💾 DUMP [${backupId}] requested by user: ${req.user.username}`)
       const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-      const tempName = `tennis_dump_${stamp}`
+      const tempName = `tennis_dump_${stamp}_${backupId}`
       const filePath = join(config.backupRoot, tempName + '.dump')
       try {
         await db.dumpDatabase(filePath)
         res.setHeader('Content-Type', 'application/octet-stream')
-        res.setHeader('Content-Disposition', `attachment; filename="${tempName}.dump"`)
+        res.setHeader('Content-Disposition', `attachment; filename="tennis_dump_${stamp}.dump"`)
         res.setHeader('Cache-Control', 'no-store')
         const stream = createReadStream(filePath)
-        stream.on('error', err => { if (!res.headersSent) res.status(500).json({ error: err.message }) })
+        stream.on('error', err => {
+          console.error(`❌ Dump stream failed [${backupId}]:`, err.message)
+          unlink(filePath).catch(() => {})
+          if (!res.headersSent) res.status(500).json({ error: 'Failed to stream database dump', backupId })
+        })
         stream.pipe(res)
         stream.on('close', () => unlink(filePath).catch(() => {}))
       } catch (error) {
-        console.error('❌ Dump failed:', error.message)
-        if (!res.headersSent) res.status(500).json({ error: 'Failed to create database dump: ' + error.message })
+        await unlink(filePath).catch(() => {})
+        console.error(`❌ Dump failed [${backupId}]:`, error.message)
+        if (!res.headersSent) res.status(500).json({ error: 'Failed to create database dump', backupId })
       }
     })
   )
@@ -630,108 +695,123 @@ export const createBackupRouter = ({
     fileUpload.single('file'),
     asyncHandler(async (req, res) => {
       const upload = req.file
-      if (!upload || upload.size === 0) {
+      if (!upload || !upload.path || upload.size === 0) {
+        if (upload?.path) await unlink(upload.path).catch(() => {})
         return res.status(400).json({ error: 'No backup file uploaded' })
       }
-      // `originalname` is whatever the uploader's browser sent: it may contain
-      // path separators, control characters, or newlines, and it is interpolated
-      // into the audit line below — an unsanitized value forges pm2 log entries.
-      const uploadName = basename(String(upload.originalname || 'upload'))
-        .replace(/[^\w.()\-,+ ]/g, '_')
-        .slice(0, 120)
-      const isJson = /\.json$/i.test(uploadName)
-      const isBinary = /\.(dump|sql)$/i.test(uploadName)
-      if (!isJson && !isBinary) {
-        return res.status(400).json({ error: 'Unsupported backup file type (expected .json, .dump, or .sql)' })
-      }
-      // H2: explicit confirmation required (destructive operation)
-      if (req.body?.confirmRestore !== 'true') {
-        return res.status(400).json({
-          error: 'Xác nhận cần thiết để khôi phục dữ liệu',
-          requiresConfirmation: true,
-          message: 'Hành động này sẽ ghi đè toàn bộ dữ liệu hiện tại. Gửi lại với confirmRestore=true để xác nhận.'
-        })
-      }
-      const currentUserId = req.user.id
-      const currentUsername = req.user.username
-      // pg_restore / Postgres error text names container paths, the role it
-      // connected as and the objects it touched, so it is a fingerprint of the
-      // deployment. The operator gets the full text in the log under this id; the
-      // caller only ever sees the id.
-      const restoreId = crypto.randomBytes(4).toString('hex')
-      console.log(`📥 FILE RESTORE [${restoreId}] (${isJson ? 'json' : 'file'}) requested by ${currentUsername}: ${uploadName} (${upload.size} bytes)`)
-
-      // ── Legacy JSON backup (.json) → shared JSON restore transaction ──────
-      if (isJson) {
-        let backupData
-        try {
-          backupData = JSON.parse(upload.buffer.toString('utf8'))
-        } catch {
-          return res.status(400).json({ error: 'Backup file is not valid JSON. Current data left untouched.' })
-        }
-        if (!backupData.players || !backupData.seasons || !backupData.matches) {
-          return res.status(400).json({ error: 'Invalid backup file structure (missing players/seasons/matches)' })
-        }
-        if (backupData.matches.length > 10000) {
-          return res.status(400).json({ error: 'Too many matches in backup (max 10000)' })
-        }
-        if (backupData.players.length > 5000) {
-          return res.status(400).json({ error: 'Too many players in backup (max 5000)' })
-        }
-        try {
-          const restored = await executeJsonRestore(backupData, currentUserId, currentUsername)
-          console.log('✅ JSON restore completed')
-          res.json({ success: true, message: 'Database restored from JSON backup', restored })
-        } catch (error) {
-          console.error(`❌ JSON restore failed [${restoreId}] (rolled back):`, error.message)
-          res.status(500).json({ error: 'JSON restore failed; the transaction was rolled back, current data is intact.', restoreId })
-        }
-        return
-      }
-
-      // ── Binary backup (.dump/.sql) → pg_restore into the database ─────────
-      const tempName = `restore_${Date.now()}`
-      const filePath = join(config.backupRoot, tempName + '.dump')
+      const filePath = upload.path
       try {
-        // The upload is a full copy of the database and lives under BACKUP_ROOT
-        // (inside the checkout by default) for the whole restore, so it is created
-        // 0600 like the pg_dump files rather than the 0644 umask default.
-        await writeFile(filePath, upload.buffer, { mode: 0o600 })
-        // Validate the archive BEFORE any destructive step: pg_restore crashes
-        // on a truncated archive and the clear is one-way, so a corrupt upload
-        // must be rejected while the current data is still intact.
-        const problem = await db.testDumpArchive(filePath)
-        if (problem) {
-          console.error('❌ File restore rejected, corrupt archive:', problem)
-          return res.status(400).json({ error: 'Backup file is corrupted or incomplete (' + problem + '). Current data left untouched.' })
+        // Restrict uploaded dump permissions immediately (may contain hashes/data).
+        await chmod(filePath, 0o600).catch(() => {})
+
+        // `originalname` is whatever the uploader's browser sent: it may contain
+        // path separators, control characters, or newlines, and it is interpolated
+        // into the audit line below — an unsanitized value forges pm2 log entries.
+        const uploadName = basename(String(upload.originalname || 'upload'))
+          .replace(/[^\w.()\-,+ ]/g, '_')
+          .slice(0, 120)
+        const isJson = /\.json$/i.test(uploadName)
+        const isBinary = /\.(dump|sql)$/i.test(uploadName)
+        if (!isJson && !isBinary) {
+          return res.status(400).json({ error: 'Unsupported backup file type (expected .json, .dump, or .sql)' })
         }
-        // No separate clear step: the dump is self-describing, so pg_restore
-        // --clean --if-exists --single-transaction drops and recreates every
-        // table inside ONE transaction. On any failure it rolls back and the
-        // current data is left intact — a failed restore can never leave the
-        // database empty.
-        const warnings = await db.restoreDatabase(filePath)
-        await db.notifyBulkTx()
-        await rankingsCache.clear()
-        if (warnings) console.warn('⚠️ pg_restore warnings:', warnings)
-        console.log('✅ File restore completed')
-        res.json({ success: true, message: 'Database restored from dump file', warnings: warnings || undefined })
-      } catch (error) {
-        if (error?.code === 'RESTORE_IN_PROGRESS') {
-          // Not a failure: the previous attempt is still running (an edge 504 makes
-          // a healthy restore look failed), and its pg_restore --clean still holds
-          // the tables. Nothing was written by this request.
-          console.warn(`⚠️ File restore [${restoreId}] refused — another restore holds the lock`)
-          return res.status(409).json({
-            error: 'Một lượt khôi phục khác đang chạy. Hãy chờ lượt đó kết thúc rồi thử lại.',
+        // H2: explicit confirmation required (destructive operation)
+        if (req.body?.confirmRestore !== 'true') {
+          return res.status(400).json({
+            error: 'Xác nhận cần thiết để khôi phục dữ liệu',
+            requiresConfirmation: true,
+            message: 'Hành động này sẽ ghi đè toàn bộ dữ liệu hiện tại. Gửi lại với confirmRestore=true để xác nhận.'
+          })
+        }
+        const currentUserId = req.user.id
+        const currentUsername = req.user.username
+        // pg_restore / Postgres error text names container paths, the role it
+        // connected as and the objects it touched, so it is a fingerprint of the
+        // deployment. The operator gets the full text in the log under this id; the
+        // caller only ever sees the id.
+        const restoreId = crypto.randomBytes(4).toString('hex')
+        console.log(`📥 FILE RESTORE [${restoreId}] (${isJson ? 'json' : 'file'}) requested by ${currentUsername}: ${uploadName} (${upload.size} bytes)`)
+
+        // ── Legacy JSON backup (.json) → shared JSON restore transaction ──────
+        if (isJson) {
+          if (upload.size > MAX_JSON_UPLOAD_BYTES) {
+            return res.status(413).json({ error: 'JSON backup file too large (max 50 MB)' })
+          }
+          let backupData
+          try {
+            const rawJson = await readFile(filePath, 'utf8')
+            backupData = JSON.parse(rawJson)
+          } catch {
+            return res.status(400).json({ error: 'Backup file is not valid JSON. Current data left untouched.' })
+          }
+          const payloadError = validateJsonBackupPayload(backupData)
+          if (payloadError) {
+            return res.status(400).json({ error: payloadError })
+          }
+          try {
+            const restored = await runWithRestoreLock(() => executeJsonRestore(backupData, currentUserId, currentUsername))
+            console.log(`✅ JSON restore [${restoreId}] completed`)
+            res.json({ success: true, message: 'Database restored from JSON backup', restored })
+          } catch (error) {
+            if (error?.code === 'RESTORE_IN_PROGRESS') {
+              return res.status(409).json({
+                error: 'Một lượt khôi phục khác đang chạy. Hãy chờ lượt đó kết thúc rồi thử lại.',
+                restoreId
+              })
+            }
+            console.error(`❌ JSON restore failed [${restoreId}] (rolled back):`, error.message)
+            res.status(500).json({ error: 'JSON restore failed; the transaction was rolled back, current data is intact.', restoreId })
+          }
+          return
+        }
+
+        // ── Binary backup (.dump/.sql) → pg_restore into the database ─────────
+        try {
+          const warnings = typeof db.validateAndRestoreDatabase === 'function'
+            ? await db.validateAndRestoreDatabase(filePath)
+            : await (async () => {
+                const problem = await db.testDumpArchive(filePath)
+                if (problem) {
+                  const err: Error & { code?: string; problem?: string } = new Error(problem)
+                  err.code = 'ARCHIVE_INVALID'
+                  err.problem = problem
+                  throw err
+                }
+                return db.restoreDatabase(filePath)
+              })()
+          await db.notifyBulkTx()
+          await rankingsCache.clear()
+          if (warnings) console.warn(`⚠️ pg_restore warnings [${restoreId}]:`, warnings)
+          console.log(`✅ File restore [${restoreId}] completed`)
+          res.json({ success: true, message: 'Database restored from dump file', restoreId })
+        } catch (error) {
+          if (error?.code === 'RESTORE_IN_PROGRESS') {
+            console.warn(`⚠️ File restore [${restoreId}] refused — another restore holds the lock`)
+            return res.status(409).json({
+              error: 'Một lượt khôi phục khác đang chạy. Hãy chờ lượt đó kết thúc rồi thử lại.',
+              restoreId
+            })
+          }
+          if (error?.code === 'UNSAFE_RESTORE_ROLE') {
+            console.error(`❌ File restore [${restoreId}] blocked by restore-role safety check:`, error.message)
+            return res.status(503).json({
+              error: 'Database restore is temporarily disabled until a non-superuser restore role is configured.',
+              restoreId
+            })
+          }
+          if (error?.code === 'ARCHIVE_INVALID') {
+            console.error(`❌ File restore [${restoreId}] rejected, corrupt archive:`, error.problem || error.message)
+            return res.status(400).json({
+              error: 'Backup file is corrupted or incomplete. Current data left untouched.',
+              restoreId
+            })
+          }
+          console.error(`❌ File restore failed [${restoreId}] (rolled back):`, error.message)
+          res.status(500).json({
+            error: 'Restore failed and was rolled back; your current data is intact.',
             restoreId
           })
         }
-        console.error(`❌ File restore failed [${restoreId}] (rolled back):`, error.message)
-        res.status(500).json({
-          error: 'Restore failed and was rolled back; your current data is intact.',
-          restoreId
-        })
       } finally {
         await unlink(filePath).catch(() => {})
       }

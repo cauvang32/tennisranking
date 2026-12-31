@@ -40,7 +40,7 @@ import {
   refreshLimiter, initLimiter, smartApiLimiter, conditionalRateLimit,
   createLimiter, updateLimiter, deleteLimiter, exportLimiter, criticalLimiter, loginLimiter, deviceRegisterLimiter, cspReportLimiter
 } from './middleware/rate-limiter.js'
-import { buildAuthMiddleware, invalidateTokenVersionCache } from './middleware/auth.js'
+import { buildAuthMiddleware, invalidateTokenVersionCache, invalidateLocalTokenVersionCache, setTokenVersionInvalidationPublisher } from './middleware/auth.js'
 import { privateApiCacheControl } from './middleware/api-cache-control.js'
 import { createTimeoutMiddleware, mapDatabaseError, sendError } from './utils/async-handler.js'
 import RedisCache from './lib/redis-cache.js'
@@ -128,10 +128,25 @@ try {
     if (db.pool) await rankingsCache.subscribeToDbChanges(db.pool)
   } else {
     console.warn('⚠️  Redis connection failed - cache will operate in degraded mode')
+    // Still subscribe to PostgreSQL LISTEN/NOTIFY for cross-worker token revocation
+    if (db.pool) await rankingsCache.subscribeToDbChanges(db.pool)
   }
 } catch (error) {
   console.error('❌ Redis initialization failed:', error.message)
   console.warn('⚠️  Server starting without Redis cache')
+}
+
+// Cross-worker tokenVersion cache invalidation via PostgreSQL NOTIFY.
+rankingsCache.on('tokenVersionInvalidate', (userId) => {
+  invalidateLocalTokenVersionCache(userId)
+})
+if (db.pool) {
+  setTokenVersionInvalidationPublisher((userId) => {
+    db.query(
+      "SELECT pg_notify('cache_invalidation', $1)",
+      [JSON.stringify({ table: 'users', action: 'TOKEN_INVALIDATE', id: userId })]
+    ).catch(() => {})
+  })
 }
 
 // Initialize rate limiter Redis client (must connect before accepting requests)
@@ -277,9 +292,16 @@ app.use(helmet({
   noSniff: true, frameguard: { action: 'deny' }
 } as any))
 
-// Rate limiting
+// Path-specific middleware below is keyed by exact path, but a request reaches
+// this app either already stripped (`/api/...`, when the proxy removes the
+// subpath) or still prefixed (`/tennis/api/...`). Use `subpathNorm` (no trailing
+// slash) so we never produce double-slash patterns like `/tennis//api/...`.
+const apiPathVariants = (routePath: string) =>
+  subpathNorm && subpathNorm !== '/' ? [`${subpathNorm}${routePath}`, routePath] : [routePath]
+
+// Rate limiting (mount smartApiLimiter on both stripped and subpath-prefixed API roots)
 logRateLimitConfig()
-applyGlobalRateLimiting(app)
+applyGlobalRateLimiting(app, apiPathVariants('/api'))
 
 // CORS — tie dev-origin allowance to explicit env var, not NODE_ENV
 const allowDevOrigins = (() => {
@@ -318,18 +340,10 @@ const [brotliMiddleware, gzipMiddleware] = createCompressionMiddleware()
 app.use(brotliMiddleware)
 app.use(gzipMiddleware)
 
-// Path-specific middleware below is keyed by exact path, but a request reaches
-// this app either already stripped (`/api/...`, when the proxy removes the
-// subpath) or still prefixed (`/tennis/api/...`). The `/tennis` rewrite runs
-// further down, so anything registered once against the stripped spelling silently
-// did not apply to the prefixed one — which is how the AI parse endpoint ended up
-// capped at 1 mb on one path and 12 mb on the other, and how the csp-report body
-// limit was bypassed.
-const apiPathVariants = (routePath: string) =>
-  config.subpath ? [`${config.subpath}${routePath}`, routePath] : [routePath]
-const useJsonLimit = (routePath: string, limit: string) => {
+const useJsonLimit = (routePath: string, limit: string, type?: string | string[]) => {
+  const opts = type ? { limit, type } : { limit }
   for (const variant of apiPathVariants(routePath)) {
-    app.use(variant, express.json({ limit }))
+    app.use(variant, express.json(opts))
   }
 }
 
@@ -353,9 +367,8 @@ for (const apiRoot of apiPathVariants('/api')) {
 useJsonLimit('/api/restore', '50mb')
 useJsonLimit('/api/matches/parse-image', '12mb')
 // SECURITY (S-3): the CSP report endpoint is anonymous + CSRF-exempt, so its
-// 1kb limit must be enforced here — a route-level parser after the global 1mb
-// parser is a no-op and allowed log-flooding the console with up to 1MB bodies.
-useJsonLimit('/api/csp-report', '1kb')
+// 1kb limit must be enforced here across all CSP report content types.
+useJsonLimit('/api/csp-report', '1kb', ['application/json', 'application/csp-report', 'application/reports+json'])
 
 // Body parsing
 app.use(express.json({ limit: '1mb' }))
@@ -617,7 +630,7 @@ app.use((err, _req, res, _next) => {
     console.warn('Request body too large:', err.message)
     if (!res.headersSent) return res.status(413).json({ error: 'Request body too large' })
   }
-  if (err?.name === 'MulterError' || /Invalid image type|content does not match an allowed image/i.test(err?.message || '')) {
+  if (err?.name === 'MulterError' || /Invalid image type|content does not match an allowed image|Unsupported backup file type/i.test(err?.message || '')) {
     console.warn('Upload rejected:', err.message)
     if (!res.headersSent) return res.status(400).json({ error: err.message || 'Invalid upload' })
   }
@@ -626,7 +639,8 @@ app.use((err, _req, res, _next) => {
   // mistakes; the driver text is kept out of the response on purpose.
   const dbError = mapDatabaseError(err)
   if (dbError) {
-    console.warn(`Client-caused database error (${err?.code}): ${_req.method} ${_req.path}`)
+    const safePath = String(_req.path || '').replace(/[\r\n\x00-\x1f\x7f]/g, '_').slice(0, 200)
+    console.warn(`Client-caused database error (${err?.code}): ${_req.method} ${safePath}`)
     if (!res.headersSent) return sendError(res, dbError.status, dbError.message, dbError.code)
   }
   console.error('Unhandled error:', err)

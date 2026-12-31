@@ -1,7 +1,9 @@
 import { Router } from 'express'
 import { body, param } from 'express-validator'
+import crypto from 'crypto'
 import multer from 'multer'
 import fs from 'fs'
+import fsPromises from 'fs/promises'
 import config from '../config/env.js'
 import { asyncHandler } from '../utils/async-handler.js'
 import { ID_RANGE, DATE_ONLY_MESSAGE, isCalendarDay, reversedWindowError } from '../utils/param-validators.js'
@@ -55,7 +57,6 @@ export const createCupRouter = ({
   checkAuth,
   authenticateToken,
   requireAdmin,
-  requireEditor,
   conditionalRateLimit,
   createLimiter,
   deleteLimiter,
@@ -85,6 +86,20 @@ export const createCupRouter = ({
     res.json(sanitizeResponse(seasons || []))
   }))
 
+  const stripCupPrivateMeta = (cup, isAuthenticated) => {
+    if (!cup || typeof cup !== 'object' || isAuthenticated) return cup
+    const {
+      created_by: _cb,
+      conclusion_image_path: pathVal,
+      conclusion_image_filename: _fn,
+      ...rest
+    } = cup
+    return {
+      ...rest,
+      has_conclusion_image: Boolean(pathVal)
+    }
+  }
+
   // List all cups
   router.get('/', checkAuth, asyncHandler(async (req, res) => {
     const { data: cups, hit: cacheHit } = await rankingsCache.getOrSet(
@@ -92,7 +107,8 @@ export const createCupRouter = ({
       () => db.getCups(100)
     )
     if (!config.isProduction) res.set('Redis-Cache', cacheHit ? 'HIT' : 'MISS')
-    res.json(sanitizeResponse(cups || []))
+    const canSeeMeta = Boolean(req.isAuthenticated)
+    res.json(sanitizeResponse((cups || []).map(c => stripCupPrivateMeta(c, canSeeMeta))))
   }))
 
   // Get cup by ID
@@ -109,7 +125,7 @@ export const createCupRouter = ({
       return res.status(404).json({ error: 'Cup not found' })
     }
     if (!config.isProduction) res.set('Redis-Cache', cacheHit ? 'HIT' : 'MISS')
-    res.json(sanitizeResponse(cup))
+    res.json(sanitizeResponse(stripCupPrivateMeta(cup, Boolean(req.isAuthenticated))))
   }))
 
   // Bracket (match structure) — public read
@@ -477,10 +493,10 @@ export const createCupRouter = ({
       }
 
       const participants = await db.getCupParticipants(cupId)
-      // Fisher-Yates shuffle
+      // Fisher-Yates shuffle (CSPRNG)
       const ids = participants.map(p => p.id)
       for (let i = ids.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1))
+        const j = crypto.randomInt(i + 1)
         ;[ids[i], ids[j]] = [ids[j], ids[i]]
       }
 
@@ -557,7 +573,7 @@ export const createCupRouter = ({
   router.put(
     '/:id/matches/:mid/reset',
     authenticateToken,
-    requireEditor,
+    requireAdmin,
     conditionalRateLimit(createLimiter),
     [
       param('id').isInt(ID_RANGE).withMessage('Invalid cup ID'),
@@ -638,6 +654,7 @@ export const createCupRouter = ({
     '/:id/conclusion-image',
     authenticateToken,
     requireAdmin,
+    conditionalRateLimit(createLimiter),
     [param('id').isInt(ID_RANGE).withMessage('Invalid cup ID')],
     handleValidationErrors,
     imageUpload.single('image'),
@@ -734,16 +751,19 @@ export const createCupRouter = ({
       const cup = await db.getCupById(cupId)
       if (!cup) return res.status(404).json({ error: 'Cup not found' })
 
-      if (cup.conclusion_image_path) {
-        const oldPath = resolveUploadPath(cup.conclusion_image_path)
-        if (oldPath && fs.existsSync(oldPath)) fs.unlinkSync(oldPath)
-      }
-
       await db.query(`
         UPDATE cups SET conclusion_image_path = NULL, conclusion_image_filename = NULL,
           conclusion_image_content_type = NULL, conclusion_image_size = NULL, updated_at = NOW()
         WHERE id = $1
       `, [cupId])
+
+      // Delete file asynchronously only after the database reference is cleared.
+      if (cup.conclusion_image_path) {
+        const oldPath = resolveUploadPath(cup.conclusion_image_path)
+        if (oldPath) {
+          await fsPromises.unlink(oldPath).catch(() => {})
+        }
+      }
 
       await rankingsCache.invalidateByPrefix(`cup:${cupId}*`)
       await rankingsCache.invalidateByPrefix('cups*')

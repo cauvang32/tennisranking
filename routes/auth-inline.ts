@@ -80,31 +80,37 @@ export const createInlineAuthRouter = ({
         if (!loginCsrfCookie || !loginCsrfBody || !timingSafeCompare(loginCsrfBody, loginCsrfCookie)) {
           return res.status(403).json({ error: 'Invalid login CSRF token' })
         }
-        // Clear the one-time cookie after successful validation
-        res.clearCookie('loginCsrf')
+        // Clear the one-time cookie across all matching paths/domains after validation
+        clearCookieAllPaths(res, 'loginCsrf')
 
-        let user = null, isDbUser = false, didBcryptCompare = false
+        let user = null, isDbUser = false, didBcryptCompare = false, dbUserRecordExists = false
 
-        // Check database users first
+        // Check database users first (including inactive accounts so deactivating
+        // a DB user with the same username never falls through to an env account).
         try {
-          const dbUser = await db.getUserByUsername(username)
-          if (dbUser && dbUser.is_active) {
-            didBcryptCompare = true
-            if (await bcrypt.compare(password, dbUser.password_hash)) {
-              user = {
-                id: dbUser.id, username: dbUser.username, email: dbUser.email,
-                role: dbUser.role, displayName: dbUser.display_name,
-                tokenVersion: dbUser.token_version || 0
+          const dbUser = typeof db.getUserByUsernameIncludingInactive === 'function'
+            ? await db.getUserByUsernameIncludingInactive(username)
+            : await db.getUserByUsername(username)
+          if (dbUser) {
+            dbUserRecordExists = true
+            if (dbUser.is_active) {
+              didBcryptCompare = true
+              if (await bcrypt.compare(password, dbUser.password_hash)) {
+                user = {
+                  id: dbUser.id, username: dbUser.username, email: dbUser.email,
+                  role: dbUser.role, displayName: dbUser.display_name,
+                  tokenVersion: dbUser.token_version || 0
+                }
+                isDbUser = true
+                await db.updateUserLastLogin(dbUser.id)
               }
-              isDbUser = true
-              await db.updateUserLastLogin(dbUser.id)
             }
           }
         } catch { /* continue to env-based check */ }
 
-        // Fallback to env-based admin/editor
+        // Fallback to env-based admin/editor only when no DB user owns this username.
         // H3: Skip if the respective env account is disabled via DISABLE_ENV_ADMIN/DISABLE_ENV_EDITOR
-        if (!user) {
+        if (!user && !dbUserRecordExists) {
           if (!config.disableEnvAdmin && username === config.admin.username) {
             didBcryptCompare = true
             if (await bcrypt.compare(password, hashedAdminPassword)) {
@@ -174,11 +180,18 @@ export const createInlineAuthRouter = ({
         if (!token || !verifyReusableToken(req.csrfSecret, token)) {
           return res.status(403).json({ error: 'Invalid CSRF token', csrfRequired: true })
         }
-        // Increment token_version for DB users to revoke all existing tokens
+        // Increment token_version for DB users to revoke all existing tokens,
+        // and revoke all active refresh sessions for both DB and env accounts.
         if (req.user?.id && typeof db.incrementTokenVersion === 'function') {
           try { await db.incrementTokenVersion(req.user.id) } catch { /* best-effort */ }
           // S5: Invalidate token version cache so next auth check sees the new version
           if (invalidateTokenVersionCache) invalidateTokenVersionCache(req.user.id)
+        }
+        if (typeof db.revokeAllRefreshSessionsForUser === 'function') {
+          await db.revokeAllRefreshSessionsForUser({
+            userId: req.user?.id || null,
+            username: req.user?.username || null
+          }).catch(() => {})
         }
       }
       const refreshToken = req.cookies?.refreshToken
@@ -228,7 +241,7 @@ export const createInlineAuthRouter = ({
           clearCookieAllPaths(res, 'refreshToken')
           return res.status(401).json({ error: 'User no longer exists' })
         }
-        if (typeof decoded.tokenVersion === 'number' && decoded.tokenVersion !== currentVersion) {
+        if (typeof decoded.tokenVersion !== 'number' || decoded.tokenVersion !== currentVersion) {
           clearCookieAllPaths(res, 'authToken')
           clearCookieAllPaths(res, 'refreshToken')
           return res.status(401).json({ error: 'Token has been revoked' })
@@ -248,6 +261,7 @@ export const createInlineAuthRouter = ({
         expiresAt: refreshExpiry(nextRefreshToken)
       })
       if (!rotated) {
+        if (user.id && invalidateTokenVersionCache) invalidateTokenVersionCache(user.id)
         clearCookieAllPaths(res, 'authToken')
         clearCookieAllPaths(res, 'refreshToken')
         return res.status(401).json({ error: 'Refresh token was already used or revoked' })

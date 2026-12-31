@@ -1,4 +1,4 @@
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit'
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit'
 import { RedisStore } from 'rate-limit-redis'
 import IORedisModule from 'ioredis'
 import os from 'os'
@@ -43,15 +43,23 @@ const createRateLimitClient = () => {
     rateLimitRedis.connect().catch(() => { /* ignore — passOnStoreError handles this */ })
   } else {
     // First time — create a new client.
-    // enableOfflineQueue defaults to true — commands are queued while
-    // Redis is connecting, so the first HTTP request won't fail even if Redis
-    // isn't ready yet.  IORedis will retry connecting in the background.
+    // Fail fast on outages (enableOfflineQueue: false, maxRetriesPerRequest: 1)
+    // so express-rate-limit's passOnStoreError (fail-closed / fail-open) engages
+    // immediately instead of hanging HTTP requests in an unbounded offline queue.
     rateLimitRedis = new IORedis(config.rateLimitRedisUrl, {
-      maxRetriesPerRequest: null,
+      maxRetriesPerRequest: 1,
+      enableOfflineQueue: false,
       connectTimeout: 5000,
+      commandTimeout: 3000,
       retryStrategy(times) {
         const delay = Math.min(1000 * (2 ** Math.min(times, 5)), 60000)
         return delay
+      }
+    })
+    // Permanent error listener prevents unhandled EventEmitter crashes when Redis drops.
+    rateLimitRedis.on('error', (err) => {
+      if (process.env.NODE_ENV !== 'test') {
+        console.warn('⚠️ Rate-limit Redis error:', err?.message || err)
       }
     })
   }
@@ -130,6 +138,7 @@ const createProxyAwareRateLimiter = ({
   essential = false,
   failClosed = essential,
   userAwareKey = false,
+  skipStaticAssets = false,
   ...options
 }) => {
   if (config.rateLimit.disabled && !essential) {
@@ -147,6 +156,7 @@ const createProxyAwareRateLimiter = ({
   }
 
   const store = storePrefix ? createRedisRateLimitStore(storePrefix) : undefined
+  const isStaticAssetExt = /\.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf)$/i
 
   return rateLimit({
     ...options,
@@ -164,20 +174,28 @@ const createProxyAwareRateLimiter = ({
     // This prevents a busy household, office, or reverse proxy from making
     // authenticated users share one small IP-based allowance.
     keyGenerator: (req) => buildRateLimitKey(req, userAwareKey),
-    // /api/csp-report is NOT skipped: it is anonymous, CSRF-exempt and takes a
-    // JSON body, so it needs its own cspReportLimiter. Listing it here made
-    // every limiter built by this factory — including cspReportLimiter itself —
-    // skip the endpoint, leaving it completely unlimited (measured live:
-    // 60/60 requests accepted, no 429).
-    skip: (req) =>
-      req.path === '/api/health' ||
-      req.path === '/health' ||
-      /\.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf)$/.test(req.path),
+    // Only skip the unauthenticated liveness probe (`/health`), never `/api/health`
+    // or API routes. Static-asset skipping is restricted to GET/HEAD outside `/api`
+    // on `generalLimiter` only, preventing extension-suffix rate-limit bypasses.
+    skip: (req) => {
+      if (req.path === '/health') return true
+      if (
+        skipStaticAssets &&
+        (req.method === 'GET' || req.method === 'HEAD') &&
+        !req.path.startsWith('/api') &&
+        !req.originalUrl?.includes('/api/') &&
+        isStaticAssetExt.test(req.path)
+      ) {
+        return true
+      }
+      return false
+    },
     handler: (req, res, _next, opts) => {
       const clientIP = getRealClientIP(req)
       const userInfo = req.user ? `${req.user.username}(${req.user.role})` : 'anonymous'
-      console.warn(`⚠️ Rate limit exceeded: ${clientIP} | ${userInfo} | ${req.method} ${req.path}`)
-      logError(new Error(`Rate limit exceeded: ${req.method} ${req.path}`), req, req.user)
+      const safePath = String(req.path || '').replace(/[\r\n\x00-\x1f\x7f]/g, '_').slice(0, 200)
+      console.warn(`⚠️ Rate limit exceeded: ${clientIP} | ${userInfo} | ${req.method} ${safePath}`)
+      logError(new Error(`Rate limit exceeded: ${req.method} ${safePath}`), req, req.user)
       res.status(opts.statusCode || 429).json(
         opts.message || { error: 'Too many requests from this IP, please try again later.' }
       )
@@ -191,6 +209,7 @@ const wm = config.rateLimit.windowMs
 
 export const generalLimiter = createProxyAwareRateLimiter({
   windowMs: wm, limit: config.rateLimit.maxRequests, storePrefix: 'general', failClosed: true,
+  skipStaticAssets: true,
   message: { error: 'Too many requests from this IP, please try again later.' }
 })
 
@@ -318,17 +337,22 @@ export const conditionalRateLimit = (limiter) => {
 
 /**
  * Apply global rate limiting to an Express app.
+ * Mounts smartApiLimiter on all configured API root variants (e.g. both
+ * `/tennis/api` and `/api`) so subpath requests never bypass API limits.
  */
-export function applyGlobalRateLimiting(app) {
+export function applyGlobalRateLimiting(app, apiRoots: string[] = ['/api']) {
   if (!config.isDevelopment) {
     app.use(generalLimiter)
     // /api/init has its own limiter after authentication. Letting the global
     // API limiter run first treats every request as anonymous and can block a
     // normal restore/reload loop before the dedicated limiter sees the user.
-    app.use('/api', (req, res, next) => {
-      if (req.path === '/init') return next()
-      return smartApiLimiter(req, res, next)
-    })
+    const uniqueRoots = Array.from(new Set(apiRoots.filter(Boolean)))
+    for (const root of uniqueRoots) {
+      app.use(root, (req, res, next) => {
+        if (req.path === '/init') return next()
+        return smartApiLimiter(req, res, next)
+      })
+    }
   } else {
     console.log('🚧 Development mode: Global rate limiting disabled')
   }

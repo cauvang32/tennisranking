@@ -84,7 +84,7 @@ export default defineConfig(({ mode }) => {
     // Preview server configuration (for production build testing)
     preview: {
       port: 4173,
-      host: true
+      host: '127.0.0.1'
     }
   }
 })

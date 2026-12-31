@@ -1,3 +1,4 @@
+import crypto from 'crypto'
 import { DatabaseCore } from './core.js'
 
 export class CupsMethods extends DatabaseCore {
@@ -426,6 +427,13 @@ export class CupsMethods extends DatabaseCore {
     try {
       await client.query('BEGIN')
 
+      // Serialize concurrent round advancements on the parent cup row.
+      const cupLock = await client.query('SELECT id FROM cups WHERE id = $1 FOR UPDATE', [cupId])
+      if (cupLock.rowCount === 0) {
+        await client.query('ROLLBACK')
+        throw new Error('Cup not found')
+      }
+
       // 1. Guard against double-advance: check if round is already locked
       const lockedCheck = await client.query(`
         SELECT COUNT(*) AS locked FROM cup_matches
@@ -457,10 +465,10 @@ export class CupsMethods extends DatabaseCore {
         throw new Error('No winners to advance')
       }
 
-      // 3. Shuffle winners (Fisher-Yates)
+      // 3. Shuffle winners (Fisher-Yates with CSPRNG)
       const shuffled = winners.rows.map(w => w.winner_participant_id)
       for (let i = shuffled.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1))
+        const j = crypto.randomInt(i + 1)
         ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
       }
 

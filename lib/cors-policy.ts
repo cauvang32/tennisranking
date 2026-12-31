@@ -26,7 +26,9 @@ const stripScheme = (value) => String(value || '').trim().replace(/^[a-z][a-z0-9
  * ("host:port", default ports removed).
  */
 export const normalizeHostHeader = (value) => {
-  const raw = stripScheme(value).replace(/\/.*$/, '')
+  const stripped = stripScheme(value)
+  const slashIdx = stripped.indexOf('/')
+  const raw = slashIdx === -1 ? stripped : stripped.slice(0, slashIdx)
   if (!raw) return null
   return raw.toLowerCase()
 }

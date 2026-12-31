@@ -42,26 +42,29 @@ export const createDeviceRouter = ({
       const userId = req.user?.id ?? null
       const registeredIp = req.ip
 
-      // Bloat prevention (FCM manage-tokens guidance + a per-IP cap as well).
-      // DB-backed users are capped at maxDevicesPerUser. Callers whose token
-      // carries no numeric id — the env-based admin/editor accounts — are
-      // capped at maxGuestDevicesPerIp because there is no user_id to scope the
-      // limit to. The FCM_TOKEN_RETENTION_DAYS sweep is the long-term backstop.
-      if (userId !== null) {
-        const count = await db.countDevicesByUserId(userId)
-        if (count >= config.fcm.maxDevicesPerUser) {
-          return res.status(429).json({
-            success: false,
-            error: `Device limit reached (${count}/${config.fcm.maxDevicesPerUser}). Remove an old device or wait for stale tokens to be reaped.`
-          })
-        }
-      } else if (registeredIp) {
-        const count = await db.countGuestDevicesByIp(registeredIp)
-        if (count >= config.fcm.maxGuestDevicesPerIp) {
-          return res.status(429).json({
-            success: false,
-            error: `Guest device limit reached for this IP (${count}/${config.fcm.maxGuestDevicesPerIp}). Please sign in or wait for stale tokens to be reaped.`
-          })
+      // Allow refreshing an already-registered token even when at the cap;
+      // only enforce device caps before inserting a brand-new token.
+      const alreadyRegistered = typeof db.hasDeviceToken === 'function'
+        ? await db.hasDeviceToken(token)
+        : false
+
+      if (!alreadyRegistered) {
+        if (userId !== null) {
+          const count = await db.countDevicesByUserId(userId)
+          if (count >= config.fcm.maxDevicesPerUser) {
+            return res.status(429).json({
+              success: false,
+              error: `Device limit reached (${count}/${config.fcm.maxDevicesPerUser}). Remove an old device or wait for stale tokens to be reaped.`
+            })
+          }
+        } else if (registeredIp) {
+          const count = await db.countGuestDevicesByIp(registeredIp)
+          if (count >= config.fcm.maxGuestDevicesPerIp) {
+            return res.status(429).json({
+              success: false,
+              error: `Guest device limit reached for this IP (${count}/${config.fcm.maxGuestDevicesPerIp}). Please sign in or wait for stale tokens to be reaped.`
+            })
+          }
         }
       }
 

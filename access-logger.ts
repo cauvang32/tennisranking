@@ -1,6 +1,7 @@
 import winston from 'winston'
 import { createStream } from 'rotating-file-stream'
 import crypto from 'crypto'
+import net from 'net'
 
 import { UAParser } from 'ua-parser-js'
 import fs from 'fs'
@@ -20,98 +21,32 @@ function redactQuery(query = {}) {
 }
 
 // Enhanced IP detection utility
-// SECURITY: Prioritizes req.ip which respects Express's 'trust proxy' setting.
-// When trust proxy is enabled (production), req.ip correctly resolves to the
-// last trusted hop's client IP. Raw proxy headers are only used as fallback
-// when trust proxy is off (development) or for Cloudflare's CF-Connecting-IP.
-//
-// IMPORTANT: Do NOT trust X-Real-IP or X-Forwarded-For unconditionally —
-// they can be spoofed by attackers when the app is directly accessible
-// (no reverse proxy). Only use them as last-resort fallbacks.
+// SECURITY: Exclusively uses Express's `req.ip` (which enforces `trust proxy`
+// hop limits) and falls back ONLY to the direct TCP socket peer address.
+// Never falls back to raw proxy headers (CF-Connecting-IP, X-Real-IP,
+// X-Forwarded-For), because client-supplied headers would bypass per-IP rate
+// limits and SSE connection caps when req.ip is unavailable or misconfigured.
 export function getRealClientIP(req) {
-  // req.ip is the safest source — it respects app.set('trust proxy', ...) and
-  // strips untrusted hops from X-Forwarded-For automatically.
-  if (req.ip && isValidIP(req.ip)) {
+  if (req?.ip && isValidIP(req.ip)) {
     return req.ip
   }
 
-  // Fallback sources (only reached if req.ip is unavailable/invalid)
-  const fallbackSources = [
-    req.get('CF-Connecting-IP'),        // Cloudflare (if behind CF)
-    req.get('X-Real-IP'),               // Nginx
-    req.get('X-Forwarded-For'),         // Standard proxy header
-    req.connection?.remoteAddress,      // Direct connection
-    req.socket?.remoteAddress,          // Socket connection
-    'unknown'
-  ]
-
-  for (const ip of fallbackSources) {
-    if (ip && ip !== 'unknown') {
-      // Handle X-Forwarded-For which can contain multiple IPs
-      if (ip.includes(',')) {
-        // SECURITY (S-2): Take the RIGHTMOST IP (closest to the edge proxy).
-        // The leftmost value is the most attacker-controllable (a client can
-        // prepend arbitrary IPs); the rightmost was added by the nearest,
-        // most trusted proxy. This only matters when req.ip is unavailable.
-        const edgeIP = ip.split(',').pop().trim()
-        if (isValidIP(edgeIP)) {
-          return edgeIP
-        }
-      } else if (isValidIP(ip)) {
-        return ip
-      }
-    }
+  const socketIP = req?.socket?.remoteAddress || req?.connection?.remoteAddress
+  if (socketIP && isValidIP(socketIP)) {
+    return socketIP
   }
 
   return 'unknown'
 }
 
-// Validate IP address format
+// Validate IP address format using Node's native linear-time net.isIP parser
+// (avoids polynomial ReDoS on attacker-controlled strings).
 function isValidIP(ip) {
-  if (!ip || ip === 'unknown') return false
-
-  // IPv4 validation
-  const ipv4Regex = /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/
-
-  if (ipv4Regex.test(ip)) return true
-
-  // IPv6 validation — handle full, compressed (::), and IPv4-mapped forms.
-  // Full 8-group: 2001:0db8:85a3:0000:0000:8a2e:0370:7334
-  // Compressed (:: at start/middle/end): 2001:db8::1, ::1, fe80::1, 2001:db8::
-  // IPv4-mapped: ::ffff:192.0.2.1
-  if (ip.includes('::')) {
-    // :: can only appear once in a valid IPv6 address
-    if (ip.split('::').length - 1 > 1) return false
-    const [left, right] = ip.split('::')
-    // Handle IPv4-mapped form (::ffff:192.0.2.1)
-    if (right && right.includes('.')) {
-      const ipv4Match = right.match(/^(.*?):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/)
-      if (!ipv4Match) return false
-      const hexSuffix = ipv4Match[1] // e.g. "ffff" (before the IPv4 part)
-      const ipv4Part = ipv4Match[2]  // e.g. "192.0.2.1"
-      if (!ipv4Regex.test(ipv4Part)) return false
-      const hexGroups = hexSuffix ? hexSuffix.split(':').length : 0
-      const totalGroups = (left ? left.split(':').length : 0) + hexGroups
-      if (totalGroups >= 8) return false
-      const hexGroup = /^[0-9a-fA-F]{1,4}$/
-      if (left) for (const g of left.split(':')) if (!hexGroup.test(g)) return false
-      if (hexSuffix) for (const g of hexSuffix.split(':')) if (!hexGroup.test(g)) return false
-      return true
-    }
-    const leftGroups = left ? left.split(':').length : 0
-    const rightGroups = right ? right.split(':').length : 0
-    // Total explicit groups must be < 8 (the :: represents at least one omitted group)
-    if (leftGroups + rightGroups >= 8) return false
-    // Each group must be 1-4 hex digits
-    const hexGroup = /^[0-9a-fA-F]{1,4}$/
-    if (left) for (const g of left.split(':')) if (!hexGroup.test(g)) return false
-    if (right) for (const g of right.split(':')) if (!hexGroup.test(g)) return false
-    return true
-  }
-
-  // Full 8-group form (no compression)
-  const ipv6Regex = /^([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$/
-  return ipv6Regex.test(ip)
+  if (!ip || typeof ip !== 'string' || ip === 'unknown') return false
+  // Strip optional IPv6 zone identifier (e.g. fe80::1%eth0) before checking
+  const zoneIdx = ip.indexOf('%')
+  const candidate = zoneIdx === -1 ? ip : ip.slice(0, zoneIdx)
+  return net.isIP(candidate) !== 0
 }
 
 // Create logs directory if it doesn't exist
@@ -208,7 +143,8 @@ function parseCachedUA(userAgent) {
 // Access log entry creator
 export function createAccessLogEntry(req, res, responseTime, user = null) {
   const realIP = getRealClientIP(req)
-  const userAgent = req.get('User-Agent') || 'unknown'
+  // Truncate User-Agent upfront so oversized headers never reach uaCache or UAParser regexes.
+  const userAgent = String(req.get('User-Agent') || 'unknown').slice(0, 512)
   const requestPath = req.path || req.url || ''
   
   // Performance: skip expensive UA parsing and geoIP for static files and health checks
@@ -335,7 +271,7 @@ function isSuspiciousRequest(req, _realIP) {
     // Common attack patterns
     /\.\./,                    // Directory traversal
     /<script/i,                // XSS attempts
-    /union.*select/i,          // SQL injection
+    /\bunion[\s+%]+select\b/i, // SQL injection (linear, non-backtracking)
     /eval\(/i,                 // Code injection
     /cmd\.|system\(/i,         // Command injection
     /\/admin/i,                // Admin panel probing (if not legitimate)
@@ -395,7 +331,8 @@ export function logAccess(req, res, responseTime, user = null) {
   if (process.env.NODE_ENV === 'development') {
     const userInfo = user ? `${user.username}(${user.role})` : 'anonymous'
     const ipInfo = logEntry.clientIPFormatted || logEntry.clientIP
-    console.log(`🌐 ${logEntry.method} ${logEntry.path} | ${ipInfo} | ${userInfo} | ${logEntry.statusCode} | ${responseTime}ms`)
+    const safePath = String(logEntry.path || '').replace(/[\r\n\x00-\x1f\x7f]/g, '_').slice(0, 200)
+    console.log(`🌐 ${logEntry.method} ${safePath} | ${ipInfo} | ${userInfo} | ${logEntry.statusCode} | ${responseTime}ms`)
     
     // Log detailed IP detection info occasionally for debugging (~10% of requests)
     if (crypto.randomInt(100) < 10) {
@@ -459,8 +396,11 @@ export async function getLogStats(hours = 24) {
     const start = Math.max(0, stat.size - 102400) // last 100KB
     const fd = await fsPromises.open(logFile, 'r')
     const buffer = Buffer.alloc(stat.size - start)
-    await fd.read(buffer, 0, buffer.length, start)
-    await fd.close()
+    try {
+      await fd.read(buffer, 0, buffer.length, start)
+    } finally {
+      await fd.close().catch(() => {})
+    }
 
     const lines = buffer.toString('utf8').split('\n').filter(Boolean)
     const cutoff = Date.now() - hours * 60 * 60 * 1000

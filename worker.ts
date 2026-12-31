@@ -1,4 +1,4 @@
-import './config/env.js' // Loads and validates required environment variables at boot
+import config from './config/env.js' // Loads and validates required environment variables at boot
 import http from 'http'
 import DB from './databases/postgresql/index.js'
 import { createPushSender } from './lib/push-sender.js'
@@ -8,11 +8,22 @@ import { createPushSender } from './lib/push-sender.js'
 let db = null
 let pushSender = null
 
+// Cache readiness probe results briefly so repeated health hits cannot amplify
+// into per-request DB + Redis queries.
+let cachedHealth: { ts: number; status: number; body: string } | null = null
+const HEALTH_CACHE_MS = 5000
+
 // ── Lightweight health check server (for Docker HEALTHCHECK) ────────────────
 // Separate from the main app so the worker has its own health probe.
 // Checks: process alive, DB reachable, Redis reachable (via pushSender).
 const healthServer = http.createServer(async (req, res) => {
-  if (req.url === '/health') {
+  if (req.method === 'GET' && req.url === '/health') {
+    const now = Date.now()
+    if (cachedHealth && now - cachedHealth.ts < HEALTH_CACHE_MS) {
+      res.writeHead(cachedHealth.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      res.end(cachedHealth.body)
+      return
+    }
     let dbStatus = 'disconnected'
     let queueStatus = 'disconnected'
     try {
@@ -28,19 +39,26 @@ const healthServer = http.createServer(async (req, res) => {
     } catch { /* unhealthy response below */ }
     const fcmStatus = pushSender?.enabled ? 'active' : 'disabled'
     const isReady = dbStatus === 'connected' && queueStatus === 'connected'
-    res.writeHead(isReady ? 200 : 503, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({
-      status: isReady ? 'healthy' : 'starting',
-      db: dbStatus,
-      queue: queueStatus,
-      fcm: fcmStatus,
-      uptime: process.uptime()
-    }))
+    const status = isReady ? 200 : 503
+    const body = config.isProduction
+      ? JSON.stringify({ status: isReady ? 'healthy' : 'starting' })
+      : JSON.stringify({
+          status: isReady ? 'healthy' : 'starting',
+          db: dbStatus,
+          queue: queueStatus,
+          fcm: fcmStatus,
+          uptime: process.uptime()
+        })
+    cachedHealth = { ts: now, status, body }
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+    res.end(body)
   } else {
     res.writeHead(404)
     res.end()
   }
 })
+healthServer.headersTimeout = 5000
+healthServer.requestTimeout = 5000
 
 async function start() {
   console.log('🤖 Starting background FCM worker process...')
@@ -67,12 +85,13 @@ async function start() {
 
   console.log('✨ FCM background worker is listening for jobs in Redis.')
 
-  // Start health check server on port 3002 (for Docker HEALTHCHECK)
-  // Bound to 0.0.0.0 so Docker's healthcheck (which runs inside the container)
-  // can reach it. Also reachable from the Docker network for compose healthchecks.
-  const healthPort = 3002
-  healthServer.listen(healthPort, '0.0.0.0', () => {
-    console.log(`🩺 Worker health check listening on 0.0.0.0:${healthPort}`)
+  // Start health check server on port 3002 (default loopback-only; set
+  // WORKER_HEALTH_HOST=0.0.0.0 explicitly only where external probes require it,
+  // e.g. Kubernetes pod readiness probes).
+  const healthPort = parseInt(process.env.WORKER_HEALTH_PORT || '3002', 10) || 3002
+  const healthHost = process.env.WORKER_HEALTH_HOST || '127.0.0.1'
+  healthServer.listen(healthPort, healthHost, () => {
+    console.log(`🩺 Worker health check listening on ${healthHost}:${healthPort}`)
   })
 
   // Graceful shutdown handling

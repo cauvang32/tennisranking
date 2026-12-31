@@ -21,6 +21,15 @@ export class DevicesMethods extends DatabaseCore {
   }
 
 
+  async hasDeviceToken(token) {
+    const result = await this.query(
+      `SELECT EXISTS(SELECT 1 FROM devices WHERE token = $1) AS exists`,
+      [token]
+    )
+    return result.rows[0]?.exists === true
+  }
+
+
   // Per-user device count — used to enforce the device cap in routes/devices.js.
   async countDevicesByUserId(userId) {
     const result = await this.query(

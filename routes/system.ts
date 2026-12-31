@@ -170,28 +170,52 @@ export const createSystemRouter = ({
     sseClients.add(res)
     ipConns.add(res)
 
-    // Keepalive every 20s — flush so proxies don't consider the connection idle
-    const keepAlive = setInterval(() => {
-      res.write(': keepalive\n\n')
-      if (typeof res.flush === 'function') res.flush()
-    }, 20000)
-
-    req.on('close', () => {
+    let cleaned = false
+    const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
       clearInterval(keepAlive)
       sseClients.delete(res)
       ipConns.delete(res)
       if (ipConns.size === 0) ipConnections.delete(clientIP)
-    })
+    }
+
+    // Keepalive every 20s — guard writes so broken pipes clean up instead of crashing
+    const keepAlive = setInterval(() => {
+      try {
+        if (res.writableEnded || res.destroyed) {
+          cleanup()
+          return
+        }
+        res.write(': keepalive\n\n')
+        if (typeof res.flush === 'function') res.flush()
+      } catch {
+        cleanup()
+      }
+    }, 20000)
+
+    req.on('close', cleanup)
+    res.on('close', cleanup)
+    res.on('error', cleanup)
   })
 
   // R4: CSP violation report endpoint — rate limited to prevent log flooding.
   // Accepts CSP violation reports from browsers. Body is limited to 1KB
-  // (enforced app-level in server.ts BEFORE the global parser — a parser here
-  // would be a no-op) to prevent log flooding. Only logs valid JSON objects.
+  // (enforced app-level in server.ts BEFORE the global parser) and logged as a
+  // single-line sanitized summary with allowlisted fields to prevent log forging.
+  const sanitizeCspField = (val: unknown) =>
+    typeof val === 'string' ? val.replace(/[\r\n\x00-\x1f\x7f]/g, ' ').slice(0, 160) : undefined
+
   router.post('/api/csp-report', cspReportLimiter, (req, res) => {
     const report = req.body?.['csp-report'] || req.body
-    if (report && typeof report === 'object') {
-      console.warn('⚠️ CSP Violation:', JSON.stringify(report, null, 2))
+    if (report && typeof report === 'object' && !Array.isArray(report)) {
+      const summary = {
+        documentUri: sanitizeCspField(report['document-uri'] ?? report.documentURL),
+        violatedDirective: sanitizeCspField(report['violated-directive'] ?? report.effectiveDirective),
+        blockedUri: sanitizeCspField(report['blocked-uri'] ?? report.blockedURL),
+        disposition: sanitizeCspField(report.disposition)
+      }
+      console.warn('⚠️ CSP Violation:', JSON.stringify(summary).slice(0, 512))
     }
     res.status(204).end()
   })

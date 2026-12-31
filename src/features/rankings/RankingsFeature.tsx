@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
-import type { Player, Ranking, SeasonHighlight, ViewMode } from '../../../shared/domain'
+import { HIGHLIGHT_ANIMATIONS, type HighlightAnimation, type Player, type Ranking, type SeasonHighlight, type ViewMode } from '../../../shared/domain'
 import { api } from '../../api/client'
 import { Empty, Loading, PageHeader, errorMessage, formatMoney } from '../../components/common'
 import { useApp } from '../../app/app-context'
@@ -103,7 +103,12 @@ export function RankingsFeature() {
         const played = row.total_matches ?? row.matches_played ?? row.wins + row.losses
         const rate = row.win_rate ?? row.win_percentage ?? (played ? row.wins / played * 100 : 0)
         const playerId = row.player_id ?? row.id
-        const highlight = typeof playerId === 'number' ? highlightMap.get(playerId) : undefined
+        const rawHighlight = typeof playerId === 'number' ? highlightMap.get(playerId) : undefined
+        const safeColor = rawHighlight && /^#[0-9a-fA-F]{6}$/.test(rawHighlight.color) ? rawHighlight.color : null
+        const safeAnim: HighlightAnimation = rawHighlight && (HIGHLIGHT_ANIMATIONS as readonly string[]).includes(rawHighlight.animation)
+          ? rawHighlight.animation
+          : 'none'
+        const highlight = rawHighlight && safeColor ? { ...rawHighlight, color: safeColor, animation: safeAnim } : undefined
         const rowClass = [
           index < 3 ? `rank-${index + 1}` : '',
           highlight ? `highlighted-row hl-anim-${highlight.animation}` : ''

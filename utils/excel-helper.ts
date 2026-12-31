@@ -194,9 +194,14 @@ const EXCEL_ILLEGAL_SHEET_CHARS = /[:\\/?*[\]]/g
 export const sanitizeSheetName = (name) => {
   let safe = String(name ?? '')
     .replace(EXCEL_ILLEGAL_SHEET_CHARS, ' ')
-    .replace(/^'+|'+$/g, '')
     .replace(/\s+/g, ' ')
     .trim()
+  // Linear trim of leading/trailing apostrophes (avoids polynomial ReDoS on `'+$`).
+  let start = 0
+  let end = safe.length
+  while (start < end && safe[start] === "'") start++
+  while (end > start && safe[end - 1] === "'") end--
+  safe = safe.slice(start, end).trim()
   if (!safe) safe = 'Sheet'
   return safe.length <= 31 ? safe : safe.substring(0, 28) + '...'
 }

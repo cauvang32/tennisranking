@@ -12,6 +12,8 @@ export const createAuthRouter = ({
   handleValidationErrors,
   conditionalRateLimit,
   createLimiter,
+  updateLimiter = createLimiter,
+  deleteLimiter = createLimiter,
   sanitizeResponse,
   invalidateTokenVersionCache
 }) => {
@@ -66,8 +68,8 @@ export const createAuthRouter = ({
         .matches(/^[a-zA-Z0-9_]+$/)
         .withMessage('Username can only contain letters, numbers, and underscores'),
       body('password')
-        .isLength({ min: 12 })
-        .withMessage('Password must be at least 12 characters'),
+        .isLength({ min: 12, max: 100 })
+        .withMessage('Password must be 12-100 characters'),
       body('email')
         .optional({ nullable: true, checkFalsy: true })
         .isEmail()
@@ -82,7 +84,9 @@ export const createAuthRouter = ({
         .withMessage('Display name must be under 100 characters'),
       body('notes')
         .optional()
-        .trim(),
+        .trim()
+        .isLength({ max: 2000 })
+        .withMessage('Notes must be under 2000 characters'),
       body('receiveMatchNotifications')
         .optional()
         .isBoolean()
@@ -95,6 +99,14 @@ export const createAuthRouter = ({
     handleValidationErrors,
     asyncHandler(async (req, res) => {
       const { username, password, email, role, displayName, notes } = req.body
+
+      // Prevent username collisions with active env-based system accounts
+      if (
+        (!config.disableEnvAdmin && username === config.admin.username) ||
+        (!config.disableEnvEditor && username === config.editor.username)
+      ) {
+        return res.status(400).json({ error: 'Username is reserved by a system account' })
+      }
       
       // Check if username exists
       const usernameExists = await db.checkUsernameExists(username)
@@ -138,6 +150,7 @@ export const createAuthRouter = ({
     '/users/:id',
     authenticateToken,
     requireAdmin,
+    conditionalRateLimit(updateLimiter),
     [
       param('id').isInt(ID_RANGE).withMessage('Invalid user ID'),
       body('email')
@@ -157,7 +170,9 @@ export const createAuthRouter = ({
         .isBoolean(),
       body('notes')
         .optional()
-        .trim(),
+        .trim()
+        .isLength({ max: 2000 })
+        .withMessage('Notes must be under 2000 characters'),
       body('receiveMatchNotifications')
         .optional()
         .isBoolean()
@@ -219,11 +234,12 @@ export const createAuthRouter = ({
     '/users/:id/password',
     authenticateToken,
     requireAdmin,
+    conditionalRateLimit(updateLimiter),
     [
       param('id').isInt(ID_RANGE).withMessage('Invalid user ID'),
       body('password')
-        .isLength({ min: 12 })
-        .withMessage('Password must be at least 12 characters')
+        .isLength({ min: 12, max: 100 })
+        .withMessage('Password must be 12-100 characters')
     ],
     handleValidationErrors,
     asyncHandler(async (req, res) => {
@@ -253,6 +269,7 @@ export const createAuthRouter = ({
     '/users/:id',
     authenticateToken,
     requireAdmin,
+    conditionalRateLimit(deleteLimiter),
     [param('id').isInt(ID_RANGE).withMessage('Invalid user ID')],
     handleValidationErrors,
     asyncHandler(async (req, res) => {

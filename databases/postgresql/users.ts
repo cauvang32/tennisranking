@@ -55,6 +55,18 @@ export class UsersMethods extends DatabaseCore {
   }
 
 
+  async getUserByUsernameIncludingInactive(username) {
+    const result = await this.query(`
+      SELECT id, username, email, password_hash, role, display_name, is_active,
+             created_at, updated_at, last_login, created_by, notes,
+             COALESCE(token_version, 0) as token_version
+      FROM users
+      WHERE username = $1
+    `, [username])
+    return result.rows[0] || null
+  }
+
+
   async getUserByEmail(email) {
     const result = await this.query(`
       SELECT id, username, email, password_hash, role, display_name, is_active, 
@@ -167,6 +179,39 @@ export class UsersMethods extends DatabaseCore {
         RETURNING id
       `, [oldTokenHash, newTokenHash])
       if (consumed.rowCount !== 1) {
+        // Detect refresh-token reuse: if this token was previously rotated or
+        // revoked, an attacker or victim replayed a stale token. Revoke the
+        // entire active session family for this subject and bump token_version
+        // so any stolen successor token is killed immediately.
+        const existing = await client.query(`
+          SELECT user_id, username, rotated_at
+          FROM refresh_sessions
+          WHERE token_hash = $1
+        `, [oldTokenHash])
+        const row = existing.rows?.[0]
+        if (row && row.rotated_at) {
+          if (row.user_id) {
+            await client.query(`
+              UPDATE refresh_sessions
+              SET revoked_at = COALESCE(revoked_at, NOW())
+              WHERE user_id = $1 AND revoked_at IS NULL
+            `, [row.user_id])
+            await client.query(`
+              UPDATE users
+              SET token_version = COALESCE(token_version, 0) + 1
+              WHERE id = $1
+            `, [row.user_id])
+          } else if (row.username) {
+            await client.query(`
+              UPDATE refresh_sessions
+              SET revoked_at = COALESCE(revoked_at, NOW())
+              WHERE user_id IS NULL AND username = $1 AND revoked_at IS NULL
+            `, [row.username])
+          }
+          await client.query('COMMIT')
+          console.warn(`⚠️ Refresh token reuse detected for "${row.username || 'unknown'}" — revoked all active sessions`)
+          return false
+        }
         await client.query('ROLLBACK')
         return false
       }
@@ -181,6 +226,25 @@ export class UsersMethods extends DatabaseCore {
       throw error
     } finally {
       client.release()
+    }
+  }
+
+
+  async revokeAllRefreshSessionsForUser({ userId = null, username = null }) {
+    if (userId) {
+      await this.query(`
+        UPDATE refresh_sessions
+        SET revoked_at = COALESCE(revoked_at, NOW())
+        WHERE user_id = $1 AND revoked_at IS NULL
+      `, [userId])
+      return
+    }
+    if (username) {
+      await this.query(`
+        UPDATE refresh_sessions
+        SET revoked_at = COALESCE(revoked_at, NOW())
+        WHERE user_id IS NULL AND username = $1 AND revoked_at IS NULL
+      `, [username])
     }
   }
 

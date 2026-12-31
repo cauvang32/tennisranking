@@ -126,9 +126,16 @@ class ApiClient {
       headers
     })
 
-    if ((response.status === 401 || response.status === 403) && retry && await this.refresh()) {
+    if (response.status === 401 && retry && await this.refresh()) {
       await this.getCsrfToken(true)
       return this.request<T>(path, options, false)
+    }
+    if (response.status === 403 && retry) {
+      const preview = await response.clone().json().catch(() => null) as ApiErrorBody | null
+      if (preview?.csrfRequired) {
+        await this.getCsrfToken(true)
+        return this.request<T>(path, options, false)
+      }
     }
     if (!response.ok) throw await this.readError(response)
     if (response.status === 204) return undefined as T

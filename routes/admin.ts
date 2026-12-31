@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { query } from 'express-validator'
+import { body, query } from 'express-validator'
 import { getRealClientIP, getLogStats } from '../access-logger.js'
 
 /**
@@ -11,11 +11,16 @@ export const createAdminRouter = (routeCtx) => {
     authenticateToken,
     requireAdmin,
     smartApiLimiter,
+    conditionalRateLimit,
+    criticalLimiter,
     handleValidationErrors,
     formatSecureTimestamp,
     pushSender,
     db
   } = routeCtx
+  const fcmSendLimiter = (conditionalRateLimit && criticalLimiter)
+    ? conditionalRateLimit(criticalLimiter)
+    : smartApiLimiter
   const router = Router()
 
   // Helper for local IP detection
@@ -239,15 +244,18 @@ export const createAdminRouter = (routeCtx) => {
 
   // FCM Management - Send Custom
   router.post('/fcm/send',
-    authenticateToken, requireAdmin, smartApiLimiter,
+    authenticateToken, requireAdmin, fcmSendLimiter,
+    [
+      body('title').isString().trim().isLength({ min: 1, max: 200 }).withMessage('Title must be 1-200 characters'),
+      body('body').isString().trim().isLength({ min: 1, max: 2000 }).withMessage('Body must be 1-2000 characters')
+    ],
+    handleValidationErrors,
     async (req, res) => {
       try {
-        const { title, body } = req.body
-        if (!title || !body) return res.status(400).json({ error: 'Title and body are required' })
-
+        const { title, body: messageBody } = req.body
         if (!pushSender || !pushSender.sendCustom) return res.status(503).json({ error: 'FCM unavailable' })
-        
-        await pushSender.sendCustom(title, body)
+
+        await pushSender.sendCustom(title, messageBody)
         res.json({ success: true, message: 'Notification dispatch job enqueued' })
       } catch (error) {
         console.error('Error sending custom FCM notification:', error)

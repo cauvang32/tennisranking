@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import config from '../config/env.js'
+import { privateApiCacheControl } from '../middleware/api-cache-control.js'
 
 /**
  * Health check and performance monitoring routes.
@@ -134,16 +135,18 @@ export const createHealthRouter = ({
         checks.fcm.status = 'healthy'
         checks.fcm.message = 'FCM endpoint reachable (token rejected as expected)'
       } else {
+        console.error('FCM health probe error:', error.message)
         checks.fcm.status = 'unhealthy'
-        checks.fcm.message = error.message
+        checks.fcm.message = 'FCM endpoint probe failed'
       }
     }
 
-    // Check AI API: simple HEAD request to the base URL
+    // Check AI API: simple GET request to the base URL (no redirects)
     if (process.env.AI_MODEL) {
       try {
         const response = await fetch(`${config.ai.baseUrl}/models`, {
           method: 'GET',
+          redirect: 'error',
           signal: AbortSignal.timeout(10000),
           headers: { Authorization: `Bearer ${config.ai.apiKey}` }
         })
@@ -155,8 +158,9 @@ export const createHealthRouter = ({
           checks.ai.message = `AI API returned ${response.status}`
         }
       } catch (error) {
+        console.error('AI health probe error:', error.message)
         checks.ai.status = 'unhealthy'
-        checks.ai.message = error.message
+        checks.ai.message = 'AI API endpoint probe failed'
       }
     }
 
@@ -207,7 +211,7 @@ export const createHealthRouter = ({
 
   // R3: Prometheus metrics endpoint — requires admin auth + localhost check.
   // IP-only check is insufficient behind a reverse proxy; add auth as defense-in-depth.
-  router.get('/metrics', authenticateToken, requireAdmin, (req, res) => {
+  router.get('/metrics', privateApiCacheControl, authenticateToken, requireAdmin, (req, res) => {
     // N2: Use req.ip (trust-proxy-aware) instead of getRealClientIP() which
     // independently parses headers and can be spoofed when behind a proxy.
     const clientIP = req.ip

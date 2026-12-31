@@ -24,21 +24,23 @@ const BATCH_SIZE = 500
 
 /**
  * Parse a Redis URL into BullMQ connection options.
- * BullMQ does NOT accept a URL string — it needs { host, port, password, db }.
+ * Preserves TLS (`rediss:`), decoded username/password, and fails closed
+ * on malformed URLs rather than silently connecting to unauthenticated localhost.
  */
 function parseRedisUrl(url) {
-  try {
-    const parsed = new URL(url)
-    return {
-      host: parsed.hostname || 'localhost',
-      port: parseInt(parsed.port) || 6379,
-      password: parsed.password || undefined,
-      db: parseInt(parsed.pathname?.slice(1)) || 0,
-      maxRetriesPerRequest: null // Required by BullMQ to avoid connection recovery bugs
-    }
-  } catch {
-    return { host: 'localhost', port: 6379, maxRetriesPerRequest: null }
+  const parsed = new URL(url)
+  const opts: Record<string, any> = {
+    host: parsed.hostname || 'localhost',
+    port: parseInt(parsed.port, 10) || 6379,
+    username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
+    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+    db: parseInt(parsed.pathname?.slice(1), 10) || 0,
+    maxRetriesPerRequest: null // Required by BullMQ to avoid connection recovery bugs
   }
+  if (parsed.protocol === 'rediss:') {
+    opts.tls = {}
+  }
+  return opts
 }
 
 /**
@@ -56,6 +58,8 @@ export function createNotificationQueue({ db, messaging, runWorkers = true }) {
   // ── Queues (producers) ──────────────────────────────────────────────────
   const dispatcherQueue = new Queue(QUEUE_DISPATCHER, { connection })
   const senderQueue = new Queue(QUEUE_SENDER, { connection })
+  dispatcherQueue.on('error', (err) => console.error('❌ FCM dispatcherQueue error:', err.message))
+  senderQueue.on('error', (err) => console.error('❌ FCM senderQueue error:', err.message))
 
   let dispatcherWorker = null
   let senderWorker = null
@@ -82,15 +86,17 @@ export function createNotificationQueue({ db, messaging, runWorkers = true }) {
           totalTokens += tokens.length
           chunks++
 
-          // Enqueue a send-chunk job for this batch
+          // Enqueue a send-chunk job for this batch.
+          // removeOnComplete: true avoids retaining raw FCM device tokens in
+          // AOF-persisted Redis history past logout/retention cleanup.
           await senderQueue.add('send-chunk', {
             tokens,
             payload
           }, {
             attempts: 3,
             backoff: { type: 'exponential', delay: 2000 },
-            removeOnComplete: 100,  // keep last 100 completed jobs for debugging
-            removeOnFail: 500       // keep last 500 failed jobs
+            removeOnComplete: true,
+            removeOnFail: 50
           })
 
           // If we got fewer than BATCH_SIZE, we've reached the end
@@ -128,15 +134,16 @@ export function createNotificationQueue({ db, messaging, runWorkers = true }) {
           }
           const response = await messaging.sendEachForMulticast(message)
 
-          // Collect invalid tokens for cleanup
+          // Collect permanently-invalid tokens for cleanup.
+          // Deliberately do NOT delete on `messaging/invalid-argument`, which
+          // Firebase also returns for payload-size errors (>4 KB) and would wipe
+          // every active device on one oversized broadcast.
           const invalidTokens = []
           response.responses.forEach((resp, idx) => {
             if (!resp.success) {
               const code = resp.error?.code
-              // These error codes indicate the token is permanently invalid
               if (code === 'messaging/registration-token-not-registered' ||
-                  code === 'messaging/invalid-registration-token' ||
-                  code === 'messaging/invalid-argument') {
+                  code === 'messaging/invalid-registration-token') {
                 invalidTokens.push(tokens[idx])
               }
             }
@@ -163,6 +170,12 @@ export function createNotificationQueue({ db, messaging, runWorkers = true }) {
     )
 
     // ── Error handlers ──────────────────────────────────────────────────────
+    dispatcherWorker.on('error', (err) => {
+      console.error(`❌ FCM dispatcher worker error: ${err.message}`)
+    })
+    senderWorker.on('error', (err) => {
+      console.error(`❌ FCM sender worker error: ${err.message}`)
+    })
     dispatcherWorker.on('failed', (job, err) => {
       console.error(`❌ FCM dispatcher job ${job?.id} failed: ${err.message}`)
     })

@@ -64,11 +64,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     const source = new EventSource(`${api.baseUrl}/events`, { withCredentials: true })
     source.onmessage = event => {
-      const payload = JSON.parse(event.data) as { version: number }
-      if (payload.version !== lastVersion) {
-        lastVersion = payload.version
-        scheduleReload()
-      }
+      try {
+        const payload = JSON.parse(event.data) as { version?: number }
+        if (typeof payload?.version === 'number' && payload.version !== lastVersion) {
+          lastVersion = payload.version
+          scheduleReload()
+        }
+      } catch { /* ignore malformed SSE payload */ }
     }
     source.onerror = () => {
       source.close()

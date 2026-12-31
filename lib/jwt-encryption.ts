@@ -43,7 +43,18 @@ export function readToken(encryptedOrRaw) {
     // Current GCM format (3 parts: iv:ciphertext:authTag)
     if (parts.length === 3) {
       const [ivHex, encrypted, authTagHex] = parts
-      if (!ivHex || !encrypted || !authTagHex) return null
+      // Strictly validate 12-byte GCM nonce (24 hex), 16-byte auth tag (32 hex),
+      // and bounded even-length hex ciphertext before deriving key or decrypting.
+      if (
+        !/^[0-9a-f]{24}$/i.test(ivHex) ||
+        !/^[0-9a-f]{32}$/i.test(authTagHex) ||
+        !encrypted ||
+        encrypted.length > 8192 ||
+        encrypted.length % 2 !== 0 ||
+        !/^[0-9a-f]+$/i.test(encrypted)
+      ) {
+        return null
+      }
       const key = getCachedScryptKey()
       const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'))
       decipher.setAuthTag(Buffer.from(authTagHex, 'hex'))
@@ -108,13 +119,16 @@ function getSigningKey() {
  * Uses RS256 (asymmetric) when RSA keys are configured, HS256 otherwise.
  */
 export function generateToken(user) {
+  if (!user?.role || typeof user.role !== 'string') {
+    throw new Error('User role is required to generate an access token')
+  }
   const { key, algorithm } = getSigningKey()
   return jwt.sign(
     {
       id: user.id || null,
       username: user.username,
       email: user.email,
-      role: user.role || 'admin',
+      role: user.role,
       tokenVersion: user.tokenVersion ?? user.token_version ?? 0,
       type: 'access'
     },
@@ -133,12 +147,15 @@ export function generateToken(user) {
  * Uses RS256 (asymmetric) when RSA keys are configured, HS256 otherwise.
  */
 export function generateRefreshToken(user) {
+  if (!user?.role || typeof user.role !== 'string') {
+    throw new Error('User role is required to generate a refresh token')
+  }
   const { key, algorithm } = getSigningKey()
   return jwt.sign(
     {
       id: user.id || null,
       username: user.username,
-      role: user.role || 'admin',
+      role: user.role,
       tokenVersion: user.tokenVersion ?? user.token_version ?? 0,
       type: 'refresh',
       jti: crypto.randomUUID()
@@ -178,11 +195,11 @@ export function getVerificationKeys() {
 }
 
 /**
- * Verify a JWT with backward-compatible algorithm support.
- * Tries RS256 first (if RSA keys configured), then HS256.
- * This allows a smooth transition: existing HS256 tokens remain valid
- * while new tokens are signed with RS256.
- * @param {string} token - Raw or encrypted JWT string
+ * Verify a JWT enforcing the active signing algorithm.
+ * When RS256 is active (both RSA keys configured), HS256 tokens are rejected
+ * to prevent symmetric-secret downgrade attacks unless JWT_ALLOW_HS256_FALLBACK=true
+ * is explicitly set during a migration window.
+ * @param {string} token - Raw JWT string
  * @returns {object|null} Decoded payload, or null if invalid
  */
 export function verifyToken(token): JwtPayload | null {
@@ -190,6 +207,13 @@ export function verifyToken(token): JwtPayload | null {
     const decoded = jwt.decode(token, { complete: true })
     const algorithm = decoded?.header?.alg
     if (algorithm !== 'HS256' && algorithm !== 'RS256') return null
+
+    const rs256Active = Boolean(config.rsaPrivateKey && config.rsaPublicKey)
+    const allowHs256Fallback = process.env.JWT_ALLOW_HS256_FALLBACK === 'true'
+    if (rs256Active && algorithm === 'HS256' && !allowHs256Fallback) {
+      return null
+    }
+
     const verifyOpts: VerifyOptions = {
       algorithms: [algorithm as Algorithm],
       issuer: config.jwtIssuer,

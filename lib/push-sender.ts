@@ -129,7 +129,8 @@ export async function createPushSender({ db, runWorkers = process.env.RUN_WORKER
   const queue = createNotificationQueue({ db, messaging, runWorkers })
 
   return {
-    enabled: true,
+    enabled: Boolean(messaging),
+    messaging,
     async sendMatch(match) {
       const body = buildMatchBody(match)
       const payload = buildPayload({
@@ -151,11 +152,17 @@ export async function createPushSender({ db, runWorkers = process.env.RUN_WORKER
       await queue.enqueueNotification('season', payload)
     },
     async sendCustom(title, body) {
+      // Bound title/body well below FCM's 4 KB total payload ceiling.
+      const safeTitle = String(title ?? '').trim().slice(0, 200)
+      const safeBody = String(body ?? '').trim().slice(0, 2000)
+      if (!safeTitle || !safeBody) {
+        throw new Error('Notification title and body are required')
+      }
       const payload = buildPayload({
         type: 'custom',
         id: crypto.randomUUID(),  // crypto.randomUUID avoids BullMQ dedup collisions when two admins broadcast in the same ms
-        title,
-        body
+        title: safeTitle,
+        body: safeBody
       })
       // We use 'custom' type which gets resolved in database-postgresql to send to all active users
       await queue.enqueueNotification('custom', payload)

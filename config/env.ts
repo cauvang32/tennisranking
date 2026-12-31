@@ -27,8 +27,16 @@ export const clampNumber = (value, min, max) => {
 }
 
 // ── Validate required environment variables ─────────────────────────────────
+// Background FCM workers (`worker.ts` / `WORKER_ONLY=true`) do not serve HTTP,
+// sign JWTs, or handle user logins — decouple them from HTTP auth secrets so
+// least-privilege worker containers never hold JWT_SECRET / CSRF_SECRET / passwords.
+const isWorkerOnly =
+  envFlagTrue(process.env.WORKER_ONLY) ||
+  /(?:^|[/\\])worker\.(?:js|ts)$/.test(process.argv[1] || '')
 
-const required = ['ADMIN_USERNAME', 'ADMIN_PASSWORD', 'EDITOR_USERNAME', 'EDITOR_PASSWORD', 'JWT_SECRET', 'CSRF_SECRET']
+const required = isWorkerOnly
+  ? []
+  : ['ADMIN_USERNAME', 'ADMIN_PASSWORD', 'EDITOR_USERNAME', 'EDITOR_PASSWORD', 'JWT_SECRET', 'CSRF_SECRET']
 for (const key of required) {
   if (!process.env[key]) {
     console.error(`❌ ${key} environment variable is required`)
@@ -51,7 +59,7 @@ const isWeakSecret = (value) => {
   // Fewer than 10 distinct characters in a 32+ char secret is not random.
   return new Set(value.split('')).size < 10
 }
-if (process.env.NODE_ENV === 'production') {
+if (process.env.NODE_ENV === 'production' && !isWorkerOnly) {
   for (const key of ['JWT_SECRET', 'CSRF_SECRET']) {
     if (process.env[key].length < 32) {
       console.error(`❌ ${key} must contain at least 32 characters in production`)

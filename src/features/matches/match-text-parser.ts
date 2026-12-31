@@ -180,9 +180,25 @@ function clampScore(raw: string): number {
   return Math.max(0, Math.min(100, num))
 }
 
+const MAX_PARSE_LINES = 500
+const MAX_LINE_LENGTH = 500
+
+function trimEdgeChars(value: string, chars: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && chars.includes(value[start]!)) start++
+  while (end > start && chars.includes(value[end - 1]!)) end--
+  return value.slice(start, end)
+}
+
 function splitPartners(side: string): { p1: string; p2: string | null; explicitDuo: boolean } {
-  const cleaned = side.trim().replace(/^[:;\-–—]+|[:;\-–—]+$/g, '').trim()
-  const parts = cleaned.split(/(?:\s*(?:\+|&|\/|,)\s*|\s+và\s+)/i).map(part => part.trim()).filter(Boolean)
+  // Collapse whitespace once upfront so splits run in linear time without backtracking.
+  const collapsed = side.trim().replace(/\s+/g, ' ')
+  const cleaned = trimEdgeChars(collapsed, ':;-–—').trim()
+  const parts = cleaned
+    .split(/ ?(?:\+|&|\/|,) ?| và /i)
+    .map(part => part.trim())
+    .filter(Boolean)
   if (parts.length >= 2) {
     return { p1: parts[0]!, p2: parts[1]!, explicitDuo: true }
   }
@@ -190,20 +206,22 @@ function splitPartners(side: string): { p1: string; p2: string | null; explicitD
 }
 
 function stripLineDecorators(rawLine: string): string {
-  let line = rawLine.trim()
+  // Collapse repeated whitespace once upfront to guarantee linear-time matching.
+  let line = rawLine.trim().replace(/\s+/g, ' ')
   // Optional chat timestamp prefix like "[20:15] " or "20:15 " when followed by text
-  line = line.replace(/^\[?\d{1,2}:\d{2}\]?\s+(?=\S)/, '')
+  line = line.replace(/^\[?\d{1,2}:\d{2}\]? (?=\S)/, '')
   // Optional match label or numbering prefix ("Trận 1:", "1.", "#2)", "- ")
-  line = line.replace(/^(?:trận|match|set)\s*\d+\s*[:.)-]\s*/i, '')
-  line = line.replace(/^(?:#?\d+\s*[.):-]|[-•*–—])\s+/, '')
-  // Trailing sentence punctuation
-  line = line.replace(/[.,;]+$/, '').trim()
+  line = line.replace(/^(?:trận|match|set) ?\d{1,4} ?[:.)-] ?/i, '')
+  line = line.replace(/^(?:#?\d{1,4} ?[.):-]|[-•*–—]) /, '')
+  // Trailing sentence punctuation (linear scan)
+  line = trimEdgeChars(line, '.,;').trim()
   return line
 }
 
 function extractSidesAndScore(line: string): { side1: string; side2: string; score1: number; score2: number } | null {
+  // Input `line` already has whitespace collapsed to single spaces and bounded length.
   // Shape A: score in the middle, e.g. "Hưng Tâm 4-2 Quân Tiến" or "Hưng + Tâm 4 : 2 Quân + Tiến"
-  const middleMatch = line.match(/^(.+?)\s+(\d{1,2})\s*[-:–—]\s*(\d{1,2})\s+(.+)$/)
+  const middleMatch = line.match(/^([^]+?) (\d{1,2}) ?[-:–—] ?(\d{1,2}) ([^]+)$/)
   if (middleMatch) {
     const side1 = middleMatch[1]!.trim()
     const score1 = clampScore(middleMatch[2]!)
@@ -213,16 +231,16 @@ function extractSidesAndScore(line: string): { side1: string; side2: string; sco
   }
 
   // Shape B: score at the end, e.g. "Hưng Tâm vs Quân Tiến 4-2" or "Hưng Tâm - Quân Tiến: 4-2"
-  const trailingMatch = line.match(/^(.+?)(?:\s*:\s*|\s+)(\d{1,2})\s*[-:–—]\s*(\d{1,2})$/)
+  const trailingMatch = line.match(/^([^]+?)(?: ?: ?| )(\d{1,2}) ?[-:–—] ?(\d{1,2})$/)
   if (trailingMatch) {
     const teamsPart = trailingMatch[1]!.trim()
     const score1 = clampScore(trailingMatch[2]!)
     const score2 = clampScore(trailingMatch[3]!)
-    const vsSplit = teamsPart.split(/\s+(?:vs\.?|v\.?|gặp|đấu)\s+/i)
+    const vsSplit = teamsPart.split(/ (?:vs\.?|v\.?|gặp|đấu) /i)
     if (vsSplit.length === 2 && vsSplit[0]!.trim() && vsSplit[1]!.trim()) {
       return { side1: vsSplit[0]!.trim(), side2: vsSplit[1]!.trim(), score1, score2 }
     }
-    const dashSplit = teamsPart.split(/\s+[-–—|]\s+/)
+    const dashSplit = teamsPart.split(/ [-–—|] /)
     if (dashSplit.length === 2 && dashSplit[0]!.trim() && dashSplit[1]!.trim()) {
       return { side1: dashSplit[0]!.trim(), side2: dashSplit[1]!.trim(), score1, score2 }
     }
@@ -240,8 +258,9 @@ export function parseMatchText(text: string, playerIndex?: IndexedPlayer[]): Tex
   const matches: ParsedMatch[] = []
   const skippedLines: string[] = []
 
-  for (const raw of text.split(/\r?\n/)) {
-    const trimmed = raw.trim()
+  const rawLines = String(text || '').split(/\r?\n/).slice(0, MAX_PARSE_LINES)
+  for (const raw of rawLines) {
+    const trimmed = raw.trim().slice(0, MAX_LINE_LENGTH)
     if (!trimmed) continue
 
     const cleaned = stripLineDecorators(trimmed)

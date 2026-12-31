@@ -1,7 +1,8 @@
 import { DatabaseCore } from './core.js'
 import { spawn } from 'node:child_process'
+import crypto from 'crypto'
 import { createWriteStream, createReadStream } from 'fs'
-import { mkdir, chmod } from 'fs/promises'
+import { mkdir, chmod, unlink } from 'fs/promises'
 import { join } from 'path'
 import config from '../../config/env.js'
 
@@ -10,16 +11,34 @@ import config from '../../config/env.js'
 // rather than by an arbitrary magic number that could collide with another lock in
 // the cluster.
 const RESTORE_ADVISORY_KEY = 'tennis-file-restore'
+const MAX_TOOL_OUTPUT_BYTES = 64 * 1024
+const SAFE_ROLE_RE = /^[a-zA-Z_][a-zA-Z0-9_-]*$/
+
+const appendBounded = (current: string, chunk: Buffer | string): string => {
+  if (current.length >= MAX_TOOL_OUTPUT_BYTES) return current
+  const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+  const remaining = MAX_TOOL_OUTPUT_BYTES - current.length
+  return current + (text.length > remaining ? text.slice(0, remaining) : text)
+}
 
 // Role used for pg_dump/pg_restore. DB_USER is the schema owner and in this
-// deployment a Postgres superuser, and an uploaded .dump is replayed with that
-// role's rights — superuser reaches COPY ... PROGRAM, lo_export and ALTER
-// SYSTEM, i.e. the container filesystem and the whole cluster. DB_RESTORE_USER
-// points these tools at an owner-level role instead: a member of the owner role
-// can drop and recreate every app object (ownership checks accept role
-// membership) but cannot escalate or escape to the host.
+// deployment may be a Postgres superuser, and an uploaded .dump is replayed
+// with that role's rights — superuser reaches COPY ... PROGRAM, lo_export and
+// ALTER SYSTEM. DB_RESTORE_USER points these tools at a non-superuser role
+// that has NO direct or indirect membership in any superuser role (see
+// migrations/18-harden-restore-role.sql).
 export const resolveToolRole = (restoreUser: string | undefined, ownerUser: string): string =>
   String(restoreUser || '').trim() || ownerUser
+
+export interface RestoreRoleCheck {
+  rolsuper: boolean
+  hasSuperuserMembership: boolean
+}
+
+export const isRestoreRoleSafe = (roleInfo: RestoreRoleCheck | null | undefined): boolean => {
+  if (!roleInfo) return false
+  return roleInfo.rolsuper !== true && roleInfo.hasSuperuserMembership !== true
+}
 
 // pg_restore flags shared by the scratch-database validation and the real
 // restore. --disable-triggers is deliberately absent: it requires superuser
@@ -40,6 +59,90 @@ export class BackupMethods extends DatabaseCore {
   _toolRole(): string {
     return resolveToolRole(config.dbRestoreUser, this.config.user)
   }
+
+  /**
+   * Fail-closed guard before replaying any untrusted uploaded archive.
+   * Verifies that the configured restore role exists, is NOT a superuser,
+   * and is NOT a direct or indirect member of any superuser role (which in
+   * Postgres 15 would allow `SET ROLE <superuser>` inside a malicious dump).
+   */
+  async assertSafeRestoreRole(role = this._toolRole()): Promise<void> {
+    if (!config.isProduction && process.env.ALLOW_SUPERUSER_RESTORE === 'true') {
+      return
+    }
+    if (config.isProduction && !config.dbRestoreUser) {
+      const err: Error & { code?: string } = new Error(
+        'DB_RESTORE_USER must be set in production before running pg_restore'
+      )
+      err.code = 'UNSAFE_RESTORE_ROLE'
+      throw err
+    }
+    if (!SAFE_ROLE_RE.test(role)) {
+      const err: Error & { code?: string } = new Error('Invalid PostgreSQL restore role name')
+      err.code = 'UNSAFE_RESTORE_ROLE'
+      throw err
+    }
+    const res = await this.pool.query(
+      `SELECT r.rolsuper,
+              EXISTS (
+                SELECT 1
+                FROM pg_roles s
+                WHERE s.rolsuper
+                  AND s.oid <> r.oid
+                  AND pg_has_role(r.oid, s.oid, 'MEMBER')
+              ) AS has_superuser_membership
+       FROM pg_roles r
+       WHERE r.rolname = $1`,
+      [role]
+    )
+    const row = res.rows?.[0]
+    const safe = isRestoreRoleSafe(
+      row
+        ? {
+            rolsuper: row.rolsuper === true,
+            hasSuperuserMembership: row.has_superuser_membership === true
+          }
+        : null
+    )
+    if (!safe) {
+      const err: Error & { code?: string } = new Error(
+        `Refusing pg_restore as role "${role}": role is missing, is a superuser, or has superuser role membership (run migration 18-harden-restore-role.sql)`
+      )
+      err.code = 'UNSAFE_RESTORE_ROLE'
+      throw err
+    }
+  }
+
+  /**
+   * Hold the session-scoped Postgres advisory lock for the full duration of a
+   * restore or full-database wipe so concurrent operators / PM2 workers cannot
+   * interleave destructive operations.
+   */
+  async withRestoreLock<T>(fn: () => Promise<T>): Promise<T> {
+    const lockClient = await this.pool.connect()
+    let locked = false
+    try {
+      const lockRow = await lockClient.query(
+        'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
+        [RESTORE_ADVISORY_KEY]
+      )
+      locked = lockRow.rows?.[0]?.locked === true
+      if (!locked) {
+        const busy: Error & { code?: string } = new Error('Another restore is already running')
+        busy.code = 'RESTORE_IN_PROGRESS'
+        throw busy
+      }
+      return await fn()
+    } finally {
+      if (locked) {
+        await lockClient
+          .query('SELECT pg_advisory_unlock(hashtext($1))', [RESTORE_ADVISORY_KEY])
+          .catch(() => {})
+      }
+      lockClient.release()
+    }
+  }
+
   // ── Database file backup/restore (pg_dump / pg_restore) ─────────────────
   // pg_dump and pg_restore live in the Postgres container, not on the host, so
   // we shell out via 'docker exec' (no --privileged, no docker-socket mount —
@@ -61,12 +164,12 @@ export class BackupMethods extends DatabaseCore {
       const timer = setTimeout(() => { child.kill() }, timeoutMs)
       let stderr = ''
       child.stdout.on('data', chunk => { if (onStdout) onStdout(chunk) })
-      child.stderr.on('data', chunk => { stderr += chunk })
+      child.stderr.on('data', chunk => { stderr = appendBounded(stderr, chunk) })
       child.on('error', err => { clearTimeout(timer); rejectPromise(new Error('Failed to run docker exec: ' + err.message)) })
       child.on('close', code => {
         clearTimeout(timer)
         if (code === 0) resolvePromise()
-        else rejectPromise(new Error('docker exec ' + args[2] + ' exited with code ' + code + ': ' + stderr.trim().slice(0, 500)))
+        else rejectPromise(new Error('docker exec ' + (args[0] || 'db-tool') + ' exited with code ' + code + ': ' + stderr.trim().slice(0, 500)))
       })
     })
   }
@@ -77,18 +180,26 @@ export class BackupMethods extends DatabaseCore {
   // filesystem and stdout is empty, producing a 0-byte host file. The custom
   // format is self-contained, so the byte stream can be written straight to disk.
   async dumpDatabase(filePath: string): Promise<void> {
-    await mkdir(join(filePath, '..'), { recursive: true })
-    await new Promise<void>((resolvePromise, rejectPromise) => {
-      // Full-table dump including password hashes: restrict to the app user
-      // instead of inheriting the process umask (0644).
-      const out = createWriteStream(filePath, { mode: 0o600 })
-      out.on('error', err => rejectPromise(new Error('Failed to write dump file: ' + err.message)))
-      this._runDockerDbTool(['pg_dump', '-U', this._toolRole(), '-d', this.config.database, '-Fc'], chunk => {
-        out.write(chunk)
-      }).then(() => out.end(err => err ? rejectPromise(err) : resolvePromise())).catch(rejectPromise)
-    })
-    // createWriteStream ignores `mode` when the file already exists.
-    await chmod(filePath, 0o600)
+    await mkdir(join(filePath, '..'), { recursive: true, mode: 0o700 })
+    try {
+      await new Promise<void>((resolvePromise, rejectPromise) => {
+        // Full-table dump including password hashes: restrict to the app user
+        // instead of inheriting the process umask (0644).
+        const out = createWriteStream(filePath, { mode: 0o600 })
+        out.on('error', err => rejectPromise(new Error('Failed to write dump file: ' + err.message)))
+        this._runDockerDbTool(['pg_dump', '-U', this._toolRole(), '-d', this.config.database, '-Fc'], chunk => {
+          out.write(chunk)
+        }).then(() => out.end(err => err ? rejectPromise(err) : resolvePromise())).catch(err => {
+          out.destroy()
+          rejectPromise(err)
+        })
+      })
+      // createWriteStream ignores `mode` when the file already exists.
+      await chmod(filePath, 0o600)
+    } catch (error) {
+      await unlink(filePath).catch(() => {})
+      throw error
+    }
   }
 
 
@@ -105,8 +216,8 @@ export class BackupMethods extends DatabaseCore {
       const timer = setTimeout(() => { child.kill() }, timeoutMs)
       let stdout = ''
       let stderr = ''
-      child.stdout.on('data', chunk => { stdout += chunk })
-      child.stderr.on('data', chunk => { stderr += chunk })
+      child.stdout.on('data', chunk => { stdout = appendBounded(stdout, chunk) })
+      child.stderr.on('data', chunk => { stderr = appendBounded(stderr, chunk) })
       child.on('error', err => { clearTimeout(timer); rejectPromise(new Error('Failed to run docker exec: ' + err.message)) })
       child.on('close', code => {
         clearTimeout(timer)
@@ -124,13 +235,16 @@ export class BackupMethods extends DatabaseCore {
   // we touch the real database. Using PostgreSQL itself as the validator
   // avoids hand-parsing the binary archive format.
   async testDumpArchive(filePath: string): Promise<string | null> {
-    const scratch = 'tennis_restore_test_' + Date.now()
+    const role = this._toolRole()
+    await this.assertSafeRestoreRole(role)
+    const scratch = 'tennis_restore_test_' + crypto.randomUUID().replace(/-/g, '')
+    const ownerClause = SAFE_ROLE_RE.test(role) ? ` OWNER "${role}"` : ''
     try {
-      const created = await this._runPsql(['CREATE DATABASE ' + scratch])
+      const created = await this._runPsql([`CREATE DATABASE "${scratch}"${ownerClause}`])
       if (created.code !== 0) return 'could not create scratch test database: ' + created.stderr.slice(0, 300)
 
       const restoreResult = await new Promise<number>(resolvePromise => {
-        const child = spawn('docker', ['exec', '-i', config.postgresContainer, ...pgRestoreArgv(this._toolRole(), scratch)], {
+        const child = spawn('docker', ['exec', '-i', config.postgresContainer, ...pgRestoreArgv(role, scratch)], {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
           shell: false
@@ -154,48 +268,34 @@ export class BackupMethods extends DatabaseCore {
       if (tableCount < 1) return 'pg_restore finished but restored no tables; the archive appears empty or corrupt'
       return null
     } finally {
-      await this._runPsql(['DROP DATABASE IF EXISTS ' + scratch]).catch(() => { })
+      await this._runPsql([`DROP DATABASE IF EXISTS "${scratch}"`]).catch(() => { })
     }
   }
 
 
-  // Restore a custom-format dump into the database. The dump is
-  // self-describing, so the restore REPLACES every table: pg_restore --clean
-  // drops each object before recreating it, and the whole thing runs in a
-  // SINGLE transaction — on any failure it rolls back and the pre-restore
-  // data stays intact (no "cleared but half-restored" state). pg_restore reads
-  // the archive from STDIN (no filename given) — the host dump file is piped
-  // through 'docker exec -i'.
-  // Because the archive is uploaded, it is replayed as an untrusted artifact:
-  // see pgRestoreArgv/resolveToolRole for why it runs as a non-superuser role
-  // and why --disable-triggers is not used. The cache triggers are silenced
-  // separately by the caller's bulk-mode flag (db.notifyBulkTx()).
-  // The handler must call testDumpArchive() first and refuse to proceed on failure.
-  async restoreDatabase(filePath: string): Promise<string | null> {
-    // Two restores must never overlap: pg_restore --clean drops and recreates every
-    // table, so a second concurrent --clean sees objects vanish underneath it — and
-    // an edge 504 (F-9) makes the first attempt look like it failed, which is exactly
-    // how an operator starts the second. The lock is a Postgres advisory lock, taken
-    // on its own pooled connection for the whole spawn, because advisory locks belong
-    // to the session that took them and this guard must also hold across the two PM2
-    // workers (a process-local flag would not).
-    const lockClient = await this.pool.connect()
-    let locked = false
-    try {
-      const lockRow = await lockClient.query('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [RESTORE_ADVISORY_KEY])
-      locked = lockRow.rows?.[0]?.locked === true
-      if (!locked) {
-        const busy: Error & { code?: string } = new Error('Another restore is already running')
-        busy.code = 'RESTORE_IN_PROGRESS'
-        throw busy
+  // Validate and restore a custom-format dump under a single advisory lock
+  // so two concurrent restores never collide during scratch validation or live replay.
+  async validateAndRestoreDatabase(filePath: string): Promise<string | null> {
+    return this.withRestoreLock(async () => {
+      await this.assertSafeRestoreRole()
+      const problem = await this.testDumpArchive(filePath)
+      if (problem) {
+        const err: Error & { code?: string; problem?: string } = new Error(problem)
+        err.code = 'ARCHIVE_INVALID'
+        err.problem = problem
+        throw err
       }
       return await this._restoreDump(filePath)
-    } finally {
-      if (locked) {
-        await lockClient.query('SELECT pg_advisory_unlock(hashtext($1))', [RESTORE_ADVISORY_KEY]).catch(() => {})
-      }
-      lockClient.release()
-    }
+    })
+  }
+
+  // Restore a custom-format dump into the database (single transaction,
+  // advisory-locked, non-superuser role verified).
+  async restoreDatabase(filePath: string): Promise<string | null> {
+    return this.withRestoreLock(async () => {
+      await this.assertSafeRestoreRole()
+      return await this._restoreDump(filePath)
+    })
   }
 
   async _restoreDump(filePath: string): Promise<string | null> {
@@ -211,7 +311,7 @@ export class BackupMethods extends DatabaseCore {
       input.pipe(child.stdin)
       let stderr = ''
       child.stdout.on('data', () => {})
-      child.stderr.on('data', chunk => { stderr += chunk })
+      child.stderr.on('data', chunk => { stderr = appendBounded(stderr, chunk) })
       child.on('error', err => { clearTimeout(timer); rejectPromise(new Error('Failed to run docker exec: ' + err.message)) })
       child.on('close', code => {
         clearTimeout(timer)

@@ -21,8 +21,12 @@ export function readImageDimensions(buf) {
   // 10 bytes is the smallest valid header (GIF: 6 magic + 4 dimensions).
   if (!Buffer.isBuffer(buf) || buf.length < 10) return null
 
-  // PNG — signature (8) + IHDR chunk; width @16, height @20 (big-endian u32).
-  if (buf.length >= 24 && buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+  // PNG — signature (8) + length (4) + "IHDR" (4); width @16, height @20 (big-endian u32).
+  if (
+    buf.length >= 24 &&
+    buf.subarray(0, 8).equals(PNG_SIGNATURE) &&
+    buf.subarray(12, 16).toString('ascii') === 'IHDR'
+  ) {
     return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
   }
 
@@ -94,34 +98,42 @@ function readWebpDimensions(buf) {
   const total = buf.length
   let offset = 12 // skip "RIFF" + file size + "WEBP"
   while (offset + 8 <= total) {
-    const fourthByte = buf[offset + 3]
+    const fourCC = buf.subarray(offset, offset + 4).toString('ascii')
     const chunkSize = buf.readUInt32LE(offset + 4)
     const dataStart = offset + 8
 
     // VP8X (extended) — canvas size minus 1 in 24-bit little-endian.
-    if (fourthByte === 0x58 && dataStart + 10 <= total) {
+    if (fourCC === 'VP8X' && dataStart + 10 <= total) {
       return {
         width: buf.readUIntLE(dataStart + 4, 3) + 1,
         height: buf.readUIntLE(dataStart + 7, 3) + 1
       }
     }
     // VP8L (lossless) — 32-bit bitfield after the 0x2F signature byte.
-    if (fourthByte === 0x4c && dataStart + 5 <= total && buf[dataStart] === 0x2f) {
+    if (fourCC === 'VP8L' && dataStart + 5 <= total && buf[dataStart] === 0x2f) {
       const value = buf.readUInt32LE(dataStart + 1)
       return {
         width: (value & 0x3fff) + 1,
         height: ((value >>> 15) & 0x3fff) + 1
       }
     }
-    // VP8 (lossy) — start code then 16-bit little-endian width/height.
-    if (fourthByte === 0x20 && dataStart + 10 <= total) {
+    // VP8  (lossy) — verify 0x9D 0x01 0x2A frame sync and mask 2-bit scale bits.
+    if (
+      fourCC === 'VP8 ' &&
+      dataStart + 10 <= total &&
+      buf[dataStart + 3] === 0x9d &&
+      buf[dataStart + 4] === 0x01 &&
+      buf[dataStart + 5] === 0x2a
+    ) {
       return {
-        width: buf.readUInt16LE(dataStart + 6),
-        height: buf.readUInt16LE(dataStart + 8)
+        width: buf.readUInt16LE(dataStart + 6) & 0x3fff,
+        height: buf.readUInt16LE(dataStart + 8) & 0x3fff
       }
     }
-    // Advance to the next chunk (WEBP chunks are word-aligned).
-    offset = dataStart + chunkSize + (chunkSize % 2)
+    // Advance to the next chunk (WEBP chunks are word-aligned); guard against overflow.
+    const nextOffset = dataStart + chunkSize + (chunkSize % 2)
+    if (nextOffset <= offset || nextOffset > total) break
+    offset = nextOffset
   }
   return null
 }

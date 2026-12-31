@@ -19,20 +19,16 @@ export const validateFilePath = (basePath, relativePath) => {
   return fullPath
 }
 
-// Timing-safe string comparison to prevent timing attacks
+// Timing-safe, length-independent string comparison using per-call keyed HMAC-SHA256
+// so callers cannot infer secret length from early exit or buffer sizing.
 export const timingSafeCompare = (a, b) => {
   if (typeof a !== 'string' || typeof b !== 'string') {
     return false
   }
-  // Use same-length comparison to prevent timing leak
-  const bufA = Buffer.from(a, 'utf8')
-  const bufB = Buffer.from(b, 'utf8')
-  if (bufA.length !== bufB.length) {
-    // Compare against self to maintain constant time
-    crypto.timingSafeEqual(bufA, bufA)
-    return false
-  }
-  return crypto.timingSafeEqual(bufA, bufB)
+  const key = crypto.randomBytes(32)
+  const macA = crypto.createHmac('sha256', key).update(a, 'utf8').digest()
+  const macB = crypto.createHmac('sha256', key).update(b, 'utf8').digest()
+  return crypto.timingSafeEqual(macA, macB)
 }
 
 /**
@@ -49,8 +45,16 @@ export const redactUrlCredentials = (url) => {
     if (parsed.password) parsed.password = 'redacted'
     return parsed.toString()
   } catch {
-    // Unparseable (custom scheme or malformed) — still drop a "user:pass@" prefix.
-    return value.replace(/\/\/[^/@]*@/, '//')
+    // Unparseable (custom scheme or unencoded '@' inside password) — redact up
+    // to the last '@' inside the authority section (before the first path '/').
+    const schemeSep = value.indexOf('//')
+    if (schemeSep === -1) return value
+    const authStart = schemeSep + 2
+    const pathStart = value.indexOf('/', authStart)
+    const authority = pathStart === -1 ? value.slice(authStart) : value.slice(authStart, pathStart)
+    const lastAt = authority.lastIndexOf('@')
+    if (lastAt === -1) return value
+    return value.slice(0, authStart) + authority.slice(lastAt + 1) + (pathStart === -1 ? '' : value.slice(pathStart))
   }
 }
 

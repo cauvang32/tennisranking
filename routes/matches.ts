@@ -26,14 +26,16 @@ export const createMatchRouter = ({
 
   router.get('/', checkAuth, [
     query('limit').optional().isInt({ min: 1, max: 1000 }).withMessage('Limit must be between 1 and 1000'),
-    query('after').optional().isString().custom((value) => {
+    query('after').optional().isString().isLength({ max: 256 }).custom((value) => {
       if (!value) return true // empty string is fine — treated as null
-      // Validate base64-encoded JSON cursor format
+      // Validate base64-encoded JSON cursor format and canonical field types/ranges
       try {
         const decoded = JSON.parse(Buffer.from(value, 'base64').toString('utf8'))
-        if (typeof decoded !== 'object' || !decoded.playDate || !decoded.createdAt || typeof decoded.id !== 'number') {
-          return false
-        }
+        if (typeof decoded !== 'object' || decoded === null) return false
+        const playDateStr = typeof decoded.playDate === 'string' ? decoded.playDate.split('T')[0] : ''
+        if (!isCalendarDay(playDateStr)) return false
+        if (typeof decoded.createdAt !== 'string' || Number.isNaN(Date.parse(decoded.createdAt))) return false
+        if (!Number.isInteger(decoded.id) || decoded.id < ID_RANGE.min || decoded.id > ID_RANGE.max) return false
       } catch { return false }
       return true
     }).withMessage('Valid pagination cursor required')
@@ -41,23 +43,33 @@ export const createMatchRouter = ({
     // Apply a default server-side limit to prevent loading all matches into memory.
     // The frontend can override with ?limit=N (max 1000).
     const limit = req.query.limit ? parseInt(String(req.query.limit)) : 50
-    const cursor = req.query.after ? String(req.query.after) : null
+    const rawCursor = req.query.after ? String(req.query.after) : null
+    let canonicalCursor: string | null = null
+    if (rawCursor) {
+      const parsed = JSON.parse(Buffer.from(rawCursor, 'base64').toString('utf8'))
+      canonicalCursor = Buffer.from(JSON.stringify({
+        playDate: String(parsed.playDate),
+        createdAt: String(parsed.createdAt),
+        id: Number(parsed.id)
+      })).toString('base64')
+    }
 
     // Build query with optional cursor-based pagination (keyset indexing)
     let queryMatches
-    if (cursor) {
-      queryMatches = () => db.getMatchesAfterCursor(cursor, limit)
+    if (canonicalCursor) {
+      queryMatches = () => db.getMatchesAfterCursor(canonicalCursor, limit)
     } else {
       queryMatches = () => db.getMatches(limit)
     }
 
-    // For bounded requests (with limit), use the cached path
-    // Hash cursor to avoid Redis key bloat from long base64 strings
-    const cursorHash = cursor ? crypto.createHash('sha256').update(cursor).digest('hex').substring(0, 16) : null
-    const cacheKey = cursorHash ? `matches:list:cursor:${cursorHash}` : `matches:list:${limit}`
+    // Include `limit` in cursor cache keys so different page sizes cannot poison
+    // each other; use a short 60s TTL for cursor-paginated queries to bound cardinality.
+    const cursorHash = canonicalCursor ? crypto.createHash('sha256').update(canonicalCursor).digest('hex').substring(0, 16) : null
+    const cacheKey = cursorHash ? `matches:list:cursor:${cursorHash}:${limit}` : `matches:list:${limit}`
     const { data: matches, hit: cacheHit } = await rankingsCache.getOrSet(
       cacheKey,
-      queryMatches
+      queryMatches,
+      cursorHash ? 60 : undefined
     )
     // Only expose Redis-Cache headers in development for debugging
     if (!config.isProduction) res.set('Redis-Cache', cacheHit ? 'HIT' : 'MISS')
@@ -346,6 +358,24 @@ export const createMatchRouter = ({
       const { seasonId, playDate, player1Id, player2Id, player3Id, player4Id, team1Score, team2Score, winningTeam, matchType } = req.body
       // Preserve existing matchType when not provided in update
       const resolvedMatchType = matchType || existingMatch.match_type || 'duo'
+
+      // Enforce the same ended-season / date-window gate as POST and bulk-create
+      // on both the target season/date AND the match's existing season so editors
+      // cannot rewrite published standings in ended seasons via PUT.
+      const allowEnded = req.body.allowEndedSeason === true
+      const targetGate = await seasonGateForNewMatches(seasonId, playDate, allowEnded, req.user?.role)
+      if (!targetGate.valid) {
+        res.status(targetGate.status).json({ error: targetGate.error })
+        return
+      }
+      if (existingMatch.season_id && existingMatch.season_id !== seasonId) {
+        const existingOldDate = existingMatch.play_date?.split?.('T')?.[0] || existingMatch.play_date
+        const sourceGate = await seasonGateForNewMatches(existingMatch.season_id, existingOldDate, allowEnded, req.user?.role)
+        if (!sourceGate.valid) {
+          res.status(sourceGate.status).json({ error: sourceGate.error })
+          return
+        }
+      }
 
       if (resolvedMatchType === 'solo') {
         if (!player1Id || !player3Id) {
@@ -711,7 +741,7 @@ export const createMatchRouter = ({
       } catch (error) {
         console.error('[parse-image] AI parsing failed:', error.message)
         res.status(502).json({
-          error: `Phân tích hình ảnh thất bại: ${error.message}`
+          error: 'Phân tích hình ảnh thất bại. Vui lòng thử lại sau.'
         })
         return
       } finally {

@@ -20,6 +20,9 @@ concurrency:
   group: ci-cd-refs/heads/main
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 env:
   DEPLOY_PATH: /home/vps/tennisranking
   PERSISTENT_DATA_PATH: /home/vps/tennisranking-data
@@ -39,9 +42,18 @@ jobs:
           git config --global --add safe.directory "$DEPLOY_PATH"
 
           if [ -n "$TARGET_SHA" ]; then
-            ROLLBACK_SHA="$(git rev-parse "$TARGET_SHA")"
+            if [[ ! "$TARGET_SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+              echo "Invalid target_sha format: must be a 7-40 character hex commit SHA" >&2
+              exit 1
+            fi
+            ROLLBACK_SHA="$(git rev-parse --verify --end-of-options "${TARGET_SHA}^{commit}")"
           else
-            ROLLBACK_SHA="$(git rev-parse HEAD~1)"
+            ROLLBACK_SHA="$(git rev-parse --verify HEAD~1)"
+          fi
+
+          if [[ ! "$ROLLBACK_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Resolved rollback SHA is invalid" >&2
+            exit 1
           fi
 
           echo "Rolling back to $ROLLBACK_SHA..."

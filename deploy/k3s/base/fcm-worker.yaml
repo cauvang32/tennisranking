@@ -58,6 +58,10 @@ spec:
           env:
             - name: PORT
               value: "3002"
+            - name: WORKER_ONLY
+              value: "true"
+            - name: WORKER_HEALTH_HOST
+              value: "0.0.0.0"
             - name: RUN_WORKERS
               value: "true"
           startupProbe:

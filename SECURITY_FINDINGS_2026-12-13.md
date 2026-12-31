@@ -1,7 +1,7 @@
 # Red-team report — Tennis Ranking System
 
 **Date:** 2026-12-13
-**Targets:** `https://hungsanity.com/tennis` (public edge: Anubis + CrowdSec + nginx) and the raw origin `http://100.118.227.68:3001/tennis` (Express only, tailnet-reachable)
+**Targets:** `https://hungsanity.com/tennis` (public edge: Anubis + CrowdSec + nginx) and the raw origin `http://<internal-origin>:3001/tennis` (Express only, tailnet-reachable)
 **Method:** black-box HTTP probing (read-only / rejection-only) + static review of every route, middleware, config and deploy file. PoC runner: `/tmp/poc.sh`, transcript `/tmp/poc-origin.txt`.
 **Prior work:** `SECURITY_AUDIT.md` (2026-08-15). Several of its "fixed" items are re-tested here; two are **not** actually fixed in the deployment (§F-1, §F-13).
 
@@ -14,7 +14,7 @@
 
 **Everything else is ranked in §1 and sequenced in §4.** Two root-cause classes explain most findings: middleware ordering (`server.ts` rewrites `/tennis` *after* the path-specific body parsers mount → F-13, F-3) and guards that exist but are switched off (`RSA_*_PATH` empty → F-12; `DB_RESTORE_USER` unset → F-1; `RATE_LIMIT_ANONYMOUS_MAX` ignored → F-14).
 
-**PoCs that work against `https://hungsanity.com/tennis` right now, as written, from plain curl** — no Anubis proof-of-work, no Cookie, no JS, no credentials: **F-3** (flood + 5 MB non-JSON body), **F-4** (whole dataset + SSE mutation timestamp), **F-5** (anonymous DB write), **F-13** (parser-limit A/B), **F-14** (measured limits), **F-16** (storage-path disclosure), **F-17** (garbage-cookie log path), **F-22** (6 anonymous 500s), **F-23** (permanent Redis keys). `F-15` (X-Forwarded-For rotation) works **only at the origin** `100.118.227.68:3001` — nginx overwrites XFF, which is a defence, not a gap. Everything marked *needs editor/admin* in §1 is code-verified but not attackable unauthenticated: **F-1, F-9, F-10, F-11, F-24, F-25, F-27…F-32**.
+**PoCs that work against `https://hungsanity.com/tennis` right now, as written, from plain curl** — no Anubis proof-of-work, no Cookie, no JS, no credentials: **F-3** (flood + 5 MB non-JSON body), **F-4** (whole dataset + SSE mutation timestamp), **F-5** (anonymous DB write), **F-13** (parser-limit A/B), **F-14** (measured limits), **F-16** (storage-path disclosure), **F-17** (garbage-cookie log path), **F-22** (6 anonymous 500s), **F-23** (permanent Redis keys). `F-15` (X-Forwarded-For rotation) works **only at the origin** `<internal-origin>:3001` — nginx overwrites XFF, which is a defence, not a gap. Everything marked *needs editor/admin* in §1 is code-verified but not attackable unauthenticated: **F-1, F-9, F-10, F-11, F-24, F-25, F-27…F-32**.
 
 ## Data written during the test
 
@@ -122,7 +122,7 @@ curl -s -o /dev/null -w '%{http_code}\n' $U/api/init -H 'Cookie: authToken=aa:bb
 
 # F-15  origin-only: every per-IP limiter rotates with XFF (edge is safe because nginx overwrites XFF)
 curl -s -D- -o /dev/null $U/api/init -H 'X-Forwarded-For: 8.8.8.8' | grep -i ratelimit-policy   # edge: pk unchanged
-curl -s -D- -o /dev/null http://100.118.227.68:3001/tennis/api/init -H 'X-Forwarded-For: 8.8.8.8' | grep -i ratelimit-policy  # pk changes
+curl -s -D- -o /dev/null http://<internal-origin>:3001/tennis/api/init -H 'X-Forwarded-For: 8.8.8.8' | grep -i ratelimit-policy  # pk changes
 ```
 
 ### F-22 / F-23 — anonymous 500s and permanent cache growth, through Anubis

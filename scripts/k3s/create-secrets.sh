@@ -26,9 +26,10 @@ if [[ ! -s "${firebase_file}" ]]; then
   exit 1
 fi
 
-runtime_file="$(mktemp)"
-trap 'rm -f "${runtime_file}"' EXIT
-chmod 600 "${runtime_file}"
+umask 077
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "${tmp_dir}"' EXIT
+runtime_file="${tmp_dir}/runtime.env"
 {
   printf 'DB_PASSWORD=%s\n' "${K3S_DB_PASSWORD}"
   printf 'REDIS_URL=redis://:%s@redis-cache-master:6379/0\n' "${K3S_REDIS_PASSWORD}"
@@ -45,23 +46,33 @@ chmod 600 "${runtime_file}"
   [[ -n "${AI_BASE_URL:-}" ]] && printf 'AI_BASE_URL=%s\n' "${AI_BASE_URL}"
 } > "${runtime_file}"
 
-kubectl create namespace "${namespace}" --dry-run=client -o yaml | kubectl apply -f -
+# Write individual secret files under mode 0700 tmp_dir so secret values never
+# appear in /proc/<pid>/cmdline (--from-literal / --docker-password) or
+# kubectl last-applied-configuration annotations.
+printf '%s' "tennis" > "${tmp_dir}/db-username"
+printf '%s' "${K3S_DB_PASSWORD}" > "${tmp_dir}/db-password"
+printf '%s' "${K3S_REDIS_PASSWORD}" > "${tmp_dir}/redis-password"
+
+registry_host="${K3S_REGISTRY_SERVER:-registry.quocanh.tech}"
+auth_b64="$(printf '%s:%s' "${K3S_REGISTRY_USER}" "${K3S_REGISTRY_PASSWORD}" | base64 | tr -d '\n')"
+printf '{"auths":{"%s":{"auth":"%s"}}}' "${registry_host}" "${auth_b64}" > "${tmp_dir}/dockerconfig.json"
+
+kubectl create namespace "${namespace}" --dry-run=client -o yaml | kubectl apply --server-side -f -
 kubectl -n "${namespace}" create secret generic tennis-runtime \
-  --from-env-file="${runtime_file}" --dry-run=client -o yaml | kubectl apply -f -
+  --from-env-file="${runtime_file}" --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -
 kubectl -n "${namespace}" create secret generic tennis-db-app \
-  --from-literal=username=tennis \
-  --from-literal=password="${K3S_DB_PASSWORD}" \
-  --dry-run=client -o yaml | kubectl apply -f -
+  --from-file=username="${tmp_dir}/db-username" \
+  --from-file=password="${tmp_dir}/db-password" \
+  --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -
 kubectl -n "${namespace}" create secret generic tennis-redis \
-  --from-literal=password="${K3S_REDIS_PASSWORD}" \
-  --dry-run=client -o yaml | kubectl apply -f -
+  --from-file=password="${tmp_dir}/redis-password" \
+  --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -
 kubectl -n "${namespace}" create secret generic tennis-firebase \
   --from-file=service-account.json="${firebase_file}" \
-  --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n "${namespace}" create secret docker-registry gitlab-registry \
-  --docker-server=registry.quocanh.tech \
-  --docker-username="${K3S_REGISTRY_USER}" \
-  --docker-password="${K3S_REGISTRY_PASSWORD}" \
-  --dry-run=client -o yaml | kubectl apply -f -
+  --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -
+kubectl -n "${namespace}" create secret generic gitlab-registry \
+  --type=kubernetes.io/dockerconfigjson \
+  --from-file=.dockerconfigjson="${tmp_dir}/dockerconfig.json" \
+  --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -
 
 echo "K3s application secrets applied to namespace ${namespace}."

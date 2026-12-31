@@ -26,9 +26,11 @@ RUN npm run build:server
 
 FROM node:24.22.3-alpine
 
+ENV NODE_ENV=production
+
 # dumb-init for proper PID 1 signal handling in containers
-# curl for Docker HEALTHCHECK probes
-RUN apk add --no-cache dumb-init curl
+# (healthchecks use Node's built-in fetch instead of installing curl)
+RUN apk add --no-cache dumb-init
 
 WORKDIR /app
 

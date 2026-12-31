@@ -9,12 +9,21 @@ dist/
 build/
 *.tsbuildinfo
 
-# Environment variables
+# Environment variables & secrets (never enter Docker build context)
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
+migrations/.env
+keys/
+*.pem
+*.key
+firebase-service-account.json
+.db-credentials
+*.kubeconfig
+data/backups/
+*.dump
+SECURITY_*.md
+.findings.json
 
 # Logs
 logs
@@ -60,8 +69,11 @@ data/uploads/
 # CI/CD and tooling
 .github/
 .gitlab-ci.yml
+.forgejo/
 .claude/
+.qwen/
 .gemini/
+deploy/
 
 # Test & docs (not needed in production image)
 tests/

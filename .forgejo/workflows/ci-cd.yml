@@ -11,6 +11,9 @@ concurrency:
   group: ci-cd-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+permissions:
+  contents: read
+
 env:
   DEPLOY_PATH: /home/vps/tennisranking
   PERSISTENT_DATA_PATH: /home/vps/tennisranking-data
@@ -62,10 +65,16 @@ jobs:
               aarch64|arm64) trivy_arch="Linux-ARM64" ;;
               *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
             esac
-            curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_${trivy_arch}.tar.gz" -o /tmp/trivy.tar.gz
-            tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
-            chmod +x /tmp/trivy
-            export PATH="/tmp:$PATH"
+            tmpdir="$(mktemp -d)"
+            trap 'rm -rf "$tmpdir"' EXIT
+            tarball="trivy_${TRIVY_VERSION}_${trivy_arch}.tar.gz"
+            base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+            curl -fsSL "${base_url}/${tarball}" -o "${tmpdir}/${tarball}"
+            curl -fsSL "${base_url}/trivy_${TRIVY_VERSION}_checksums.txt" -o "${tmpdir}/checksums.txt"
+            (cd "$tmpdir" && grep "  ${tarball}$" checksums.txt | sha256sum -c -)
+            tar -xzf "${tmpdir}/${tarball}" -C "$tmpdir" trivy
+            chmod 0755 "${tmpdir}/trivy"
+            export PATH="${tmpdir}:$PATH"
           fi
           trivy fs --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --skip-version-check --exit-code 1 .
 
@@ -119,6 +128,7 @@ jobs:
           test -f "$ARTIFACT_DIR/build/server.js"
 
           install -d -m 750 "$PERSISTENT_DATA_PATH/uploads"
+          install -d -m 700 "$PERSISTENT_DATA_PATH/backups"
           if [ -d "$DEPLOY_PATH/data/uploads" ]; then
             cp -a "$DEPLOY_PATH/data/uploads/." "$PERSISTENT_DATA_PATH/uploads/"
           fi
@@ -141,15 +151,29 @@ jobs:
           touch .env
           chmod 600 .env
           set_env_value() {
-            key="$1"
-            value="$2"
-            if grep -q "^${key}=" .env; then
-              sed -i "s|^${key}=.*|${key}=${value}|" .env
-            else
-              printf '%s=%s\n' "$key" "$value" >> .env
-            fi
+            ENV_KEY="$1" ENV_VAL="$2" node -e '
+              const fs = require("fs");
+              const key = process.env.ENV_KEY;
+              const val = process.env.ENV_VAL;
+              const lines = fs.readFileSync(".env", "utf8").split(/\r?\n/);
+              let replaced = false;
+              const out = lines.map((line) => {
+                if (line.startsWith(key + "=")) {
+                  replaced = true;
+                  return `${key}=${val}`;
+                }
+                return line;
+              });
+              if (!replaced) {
+                if (out.length && out[out.length - 1] === "") out.pop();
+                out.push(`${key}=${val}`, "");
+              }
+              fs.writeFileSync(".env", out.join("\n"), { mode: 0o600 });
+            '
           }
           set_env_value UPLOAD_ROOT "$PERSISTENT_DATA_PATH/uploads"
+          set_env_value BACKUP_ROOT "$PERSISTENT_DATA_PATH/backups"
+          set_env_value DB_RESTORE_USER "tennis_restore"
           set_env_value QUEUE_REDIS_URL "redis://127.0.0.1:6381/0"
           set_env_value RATE_LIMIT_REDIS_URL "redis://127.0.0.1:6381/1"
           set_env_value ALLOWED_ORIGINS "$PRODUCTION_ORIGIN"

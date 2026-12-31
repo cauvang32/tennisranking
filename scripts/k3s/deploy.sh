@@ -7,7 +7,7 @@ image="${K3S_IMAGE:?Set K3S_IMAGE to an immutable image digest}"
 renderer="${repo_root}/scripts/k3s/render-manifest.sh"
 
 "${repo_root}/scripts/k3s/preflight.sh"
-if [[ ! "${image}" =~ @sha256:[a-f0-9]{64}$ ]]; then
+if [[ ! "${image}" =~ ^[a-zA-Z0-9._/-]+(:[a-zA-Z0-9._-]+)?@sha256:[a-f0-9]{64}$ ]]; then
   echo "K3S_IMAGE must use an immutable @sha256 digest." >&2
   exit 1
 fi

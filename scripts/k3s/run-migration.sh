@@ -7,7 +7,7 @@ image="${K3S_IMAGE:?Set K3S_IMAGE to an immutable image digest}"
 suffix="${CI_PIPELINE_ID:-manual-$(date +%s)}"
 job_name="tennis-migrate-${suffix//[^a-zA-Z0-9-]/-}"
 
-if [[ ! "${image}" =~ @sha256:[a-f0-9]{64}$ ]]; then
+if [[ ! "${image}" =~ ^[a-zA-Z0-9._/-]+(:[a-zA-Z0-9._-]+)?@sha256:[a-f0-9]{64}$ ]]; then
   echo "K3S_IMAGE must use an immutable @sha256 digest, got: ${image}" >&2
   exit 1
 fi

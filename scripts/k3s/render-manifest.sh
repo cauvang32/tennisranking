@@ -13,6 +13,10 @@ if [[ ! -f "${manifest}" ]]; then
   echo "Manifest not found: ${manifest}" >&2
   exit 1
 fi
+if [[ -n "${image}" && ! "${image}" =~ ^[a-zA-Z0-9._/-]+(:[a-zA-Z0-9._-]+)?@sha256:[a-f0-9]{64}$ ]]; then
+  echo "Invalid immutable image reference: ${image}" >&2
+  exit 1
+fi
 
 case "$(basename "${manifest}")" in
   postgres.yaml)

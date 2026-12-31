@@ -11,18 +11,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ENV_FILE="$SCRIPT_DIR/.env"
 
-# Read REDIS_PORT from .env (default 6379)
+# Read REDIS_PORT from .env (default 6379), parsing URLs safely even with credentials
 REDIS_PORT="6379"
 if [ -f "$ENV_FILE" ]; then
-  PORT_LINE=$(grep -E '^REDIS_PORT=' "$ENV_FILE" 2>/dev/null | head -1 || true)
+  PORT_LINE=$(grep -E '^REDIS_PORT=' "$ENV_FILE" 2>/dev/null | tail -1 || true)
   if [ -n "$PORT_LINE" ]; then
     REDIS_PORT=$(echo "$PORT_LINE" | cut -d'=' -f2 | tr -d '[:space:]')
   fi
-  # Also check REDIS_URL for port number as fallback
   if [ "$REDIS_PORT" = "6379" ]; then
-    URL_LINE=$(grep -E '^REDIS_URL=' "$ENV_FILE" 2>/dev/null | head -1 || true)
+    URL_LINE=$(grep -E '^REDIS_URL=' "$ENV_FILE" 2>/dev/null | tail -1 || true)
     if [ -n "$URL_LINE" ]; then
-      EXTRACTED=$(echo "$URL_LINE" | grep -oE ':[0-9]+' | tail -1 | tr -d ':')
+      URL_VAL="${URL_LINE#REDIS_URL=}"
+      EXTRACTED=$(REDIS_URL_TMP="$URL_VAL" node -e 'try { const u = new URL(process.env.REDIS_URL_TMP); console.log(u.port || "6379"); } catch { console.log("6379"); }' 2>/dev/null || echo "6379")
       if [ -n "$EXTRACTED" ] && [ "$EXTRACTED" != "6379" ]; then
         REDIS_PORT="$EXTRACTED"
       fi
@@ -34,7 +34,14 @@ echo "⏳ Waiting for Redis on port ${REDIS_PORT}..."
 MAX_WAIT=120  # seconds
 ELAPSED=0
 
-while ! (echo "PING" | nc -w1 127.0.0.1 "${REDIS_PORT}" >/dev/null 2>&1); do
+redis_ready() {
+  if command -v docker >/dev/null 2>&1 && docker inspect -f '{{.State.Running}}' tennis-redis 2>/dev/null | grep -qx 'true'; then
+    docker exec tennis-redis redis-cli ping 2>/dev/null | grep -qx 'PONG' && return 0
+  fi
+  nc -z -w1 127.0.0.1 "${REDIS_PORT}" >/dev/null 2>&1
+}
+
+while ! redis_ready; do
   if [ "$ELAPSED" -ge "$MAX_WAIT" ]; then
     echo "❌ Redis on port ${REDIS_PORT} did not become ready within ${MAX_WAIT}s"
     exit 1

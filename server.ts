@@ -649,8 +649,9 @@ app.use((err, _req, res, _next) => {
 
 // ── Start server ────────────────────────────────────────────────────────────
 
-const server = app.listen(PORT, () => {
-  console.log(`🎾 Tennis Ranking System Server running on http://localhost:${PORT}`)
+const server = app.listen(PORT, config.host, () => {
+  console.log(`🎾 Tennis Ranking System Server running on http://${config.host}:${PORT}`)
+  console.log(`🔐 JWT signing algorithm: ${config.jwtAlgorithm}`)
   console.log(`🗄️ Using PostgreSQL database for data storage`)
   console.log(`🔌 Redis URL configured: ${redactUrlCredentials(config.redisUrl)}`)
   if (process.send) process.send('ready') // PM2 wait_ready

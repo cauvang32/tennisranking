@@ -130,6 +130,7 @@ const rsaPublicKey = _readRsaKey('RSA_PUBLIC_KEY_PATH') || null
 const config = {
   // Server
   port: parseInt(process.env.PORT) || 3001,
+  host: (process.env.HOST || '0.0.0.0').trim(),
   nodeEnv: process.env.NODE_ENV || 'development',
   isDevelopment: process.env.NODE_ENV === 'development',
   isProduction: process.env.NODE_ENV === 'production',

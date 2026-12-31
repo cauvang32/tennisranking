@@ -76,9 +76,18 @@ jobs:
           docker compose build tennis-worker
           docker compose up -d tennis-worker
 
+          REDIS_PASS="$(grep -E '^REDIS_PASSWORD=' .env | tail -1 | cut -d= -f2- || true)"
+          if [ -n "$REDIS_PASS" ]; then
+            REDIS_AUTH_PREFIX=":${REDIS_PASS}@"
+          else
+            REDIS_AUTH_PREFIX=""
+          fi
           export UPLOAD_ROOT="$PERSISTENT_DATA_PATH/uploads"
-          export QUEUE_REDIS_URL="redis://127.0.0.1:6381/0"
-          export RATE_LIMIT_REDIS_URL="redis://127.0.0.1:6381/1"
+          export BACKUP_ROOT="$PERSISTENT_DATA_PATH/backups"
+          export HOST="127.0.0.1"
+          export REDIS_URL="redis://${REDIS_AUTH_PREFIX}127.0.0.1:6380/0"
+          export QUEUE_REDIS_URL="redis://${REDIS_AUTH_PREFIX}127.0.0.1:6381/0"
+          export RATE_LIMIT_REDIS_URL="redis://${REDIS_AUTH_PREFIX}127.0.0.1:6381/1"
           pm2 delete tennis || true
           bash scripts/start-with-redis.sh
 

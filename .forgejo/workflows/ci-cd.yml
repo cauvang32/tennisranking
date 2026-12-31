@@ -156,14 +156,18 @@ jobs:
               const key = process.env.ENV_KEY;
               const val = process.env.ENV_VAL;
               const lines = fs.readFileSync(".env", "utf8").split(/\r?\n/);
+              const out = [];
               let replaced = false;
-              const out = lines.map((line) => {
+              for (const line of lines) {
                 if (line.startsWith(key + "=")) {
-                  replaced = true;
-                  return `${key}=${val}`;
+                  if (!replaced) {
+                    out.push(`${key}=${val}`);
+                    replaced = true;
+                  }
+                  continue;
                 }
-                return line;
-              });
+                out.push(line);
+              }
               if (!replaced) {
                 if (out.length && out[out.length - 1] === "") out.pop();
                 out.push(`${key}=${val}`, "");
@@ -171,11 +175,23 @@ jobs:
               fs.writeFileSync(".env", out.join("\n"), { mode: 0o600 });
             '
           }
+          REDIS_PASS="$(grep -E '^REDIS_PASSWORD=' .env | tail -1 | cut -d= -f2- || true)"
+          if [ -n "$REDIS_PASS" ]; then
+            REDIS_AUTH_PREFIX=":${REDIS_PASS}@"
+          else
+            REDIS_AUTH_PREFIX=""
+          fi
+          set_env_value HOST "127.0.0.1"
           set_env_value UPLOAD_ROOT "$PERSISTENT_DATA_PATH/uploads"
           set_env_value BACKUP_ROOT "$PERSISTENT_DATA_PATH/backups"
           set_env_value DB_RESTORE_USER "tennis_restore"
-          set_env_value QUEUE_REDIS_URL "redis://127.0.0.1:6381/0"
-          set_env_value RATE_LIMIT_REDIS_URL "redis://127.0.0.1:6381/1"
+          set_env_value REDIS_URL "redis://${REDIS_AUTH_PREFIX}127.0.0.1:6380/0"
+          set_env_value QUEUE_REDIS_URL "redis://${REDIS_AUTH_PREFIX}127.0.0.1:6381/0"
+          set_env_value RATE_LIMIT_REDIS_URL "redis://${REDIS_AUTH_PREFIX}127.0.0.1:6381/1"
+          if [ -f "$PERSISTENT_DATA_PATH/keys/private_key.pem" ] && [ -f "$PERSISTENT_DATA_PATH/keys/public_key.pem" ]; then
+            set_env_value RSA_PRIVATE_KEY_PATH "$PERSISTENT_DATA_PATH/keys/private_key.pem"
+            set_env_value RSA_PUBLIC_KEY_PATH "$PERSISTENT_DATA_PATH/keys/public_key.pem"
+          fi
           set_env_value ALLOWED_ORIGINS "$PRODUCTION_ORIGIN"
           set_env_value PUBLIC_DOMAIN "$PRODUCTION_DOMAIN"
           set_env_value COOKIE_SECURE "true"
@@ -206,7 +222,10 @@ jobs:
           cp -a "$ARTIFACT_DIR/build/." "$PERSISTENT_DATA_PATH/releases/$GITHUB_SHA/build/"
 
           export UPLOAD_ROOT="$PERSISTENT_DATA_PATH/uploads"
-          export QUEUE_REDIS_URL="redis://127.0.0.1:6381/0"
-          export RATE_LIMIT_REDIS_URL="redis://127.0.0.1:6381/1"
+          export BACKUP_ROOT="$PERSISTENT_DATA_PATH/backups"
+          export HOST="127.0.0.1"
+          export REDIS_URL="redis://${REDIS_AUTH_PREFIX}127.0.0.1:6380/0"
+          export QUEUE_REDIS_URL="redis://${REDIS_AUTH_PREFIX}127.0.0.1:6381/0"
+          export RATE_LIMIT_REDIS_URL="redis://${REDIS_AUTH_PREFIX}127.0.0.1:6381/1"
           pm2 delete tennis || true
           bash scripts/start-with-redis.sh

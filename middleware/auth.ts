@@ -1,4 +1,4 @@
-import { readToken, verifyToken } from '../lib/jwt-encryption.js'
+import { isSystemAccountCurrent, readToken, verifyToken } from '../lib/jwt-encryption.js'
 
 // S5: LRU cache for tokenVersion lookups.
 // The JWT payload already carries tokenVersion — the DB check is only needed
@@ -102,6 +102,10 @@ export const buildAuthMiddleware = ({
           clearCookieAllPaths(res, 'refreshToken')
           return res.status(401).json({ error: 'Token has been revoked' })
         }
+      } else if (!isSystemAccountCurrent(user)) {
+        clearCookieAllPaths(res, 'authToken')
+        clearCookieAllPaths(res, 'refreshToken')
+        return res.status(401).json({ error: 'System account is disabled or credentials have changed' })
       }
 
       req.user = user
@@ -154,6 +158,14 @@ export const buildAuthMiddleware = ({
             req.csrfSecret = deriveCSRFSecretFromUser(req.user || { id: 'anonymous' })
             return next()
           }
+        } else if (!isSystemAccountCurrent(user)) {
+          if (!res.headersSent) {
+            clearCookieAllPaths(res, 'authToken')
+            clearCookieAllPaths(res, 'refreshToken')
+          }
+          req.isAuthenticated = false
+          req.csrfSecret = deriveCSRFSecretFromUser(req.user || { id: 'anonymous' })
+          return next()
         }
 
         req.user = user

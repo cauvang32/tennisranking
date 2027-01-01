@@ -114,6 +114,30 @@ function getSigningKey() {
   return { key: config.jwtSecret, algorithm: 'HS256' }
 }
 
+export function getSystemAccountAuthVersion(username) {
+  if (typeof username !== 'string') return null
+  const account = username === config.admin.username
+    ? { role: 'admin', password: config.admin.password, enabled: !config.disableEnvAdmin }
+    : username === config.editor.username
+      ? { role: 'editor', password: config.editor.password, enabled: !config.disableEnvEditor }
+      : null
+  if (!account) return null
+
+  const version = crypto.createHmac('sha256', config.jwtSecret)
+    .update(`${username}\0${account.role}\0${account.password}`)
+    .digest('hex')
+  return { role: account.role, enabled: account.enabled, version }
+}
+
+export function isSystemAccountCurrent(user) {
+  if (!user || user.id) return true
+  const account = getSystemAccountAuthVersion(user.username)
+  if (!account) return !user.systemAccountVersion
+  return account.enabled &&
+    user.role === account.role &&
+    user.systemAccountVersion === account.version
+}
+
 /**
  * Generate a short-lived access token.
  * Uses RS256 (asymmetric) when RSA keys are configured, HS256 otherwise.
@@ -130,6 +154,7 @@ export function generateToken(user) {
       email: user.email,
       role: user.role,
       tokenVersion: user.tokenVersion ?? user.token_version ?? 0,
+      ...(user.systemAccountVersion ? { systemAccountVersion: user.systemAccountVersion } : {}),
       type: 'access'
     },
     key,
@@ -157,6 +182,7 @@ export function generateRefreshToken(user) {
       username: user.username,
       role: user.role,
       tokenVersion: user.tokenVersion ?? user.token_version ?? 0,
+      ...(user.systemAccountVersion ? { systemAccountVersion: user.systemAccountVersion } : {}),
       type: 'refresh',
       jti: crypto.randomUUID()
     },

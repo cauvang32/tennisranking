@@ -9,7 +9,7 @@ import bcrypt from 'bcrypt'
 import crypto from 'crypto'
 import config from '../config/env.js'
 import { asyncHandler } from '../utils/async-handler.js'
-import { verifyToken } from '../lib/jwt-encryption.js'
+import { getSystemAccountAuthVersion, isSystemAccountCurrent, verifyToken } from '../lib/jwt-encryption.js'
 import { timingSafeCompare } from '../lib/security-helpers.js'
 
 export const createInlineAuthRouter = ({
@@ -116,7 +116,8 @@ export const createInlineAuthRouter = ({
             if (await bcrypt.compare(password, hashedAdminPassword)) {
               user = {
                 username: config.admin.username, email: config.admin.email,
-                role: 'admin', displayName: 'System Admin'
+                role: 'admin', displayName: 'System Admin',
+                systemAccountVersion: getSystemAccountAuthVersion(username).version
               }
             }
           } else if (!config.disableEnvEditor && username === config.editor.username) {
@@ -124,7 +125,8 @@ export const createInlineAuthRouter = ({
             if (await bcrypt.compare(password, hashedEditorPassword)) {
               user = {
                 username: config.editor.username, email: config.editor.email,
-                role: 'editor', displayName: 'System Editor'
+                role: 'editor', displayName: 'System Editor',
+                systemAccountVersion: getSystemAccountAuthVersion(username).version
               }
             }
           }
@@ -246,11 +248,21 @@ export const createInlineAuthRouter = ({
           clearCookieAllPaths(res, 'refreshToken')
           return res.status(401).json({ error: 'Token has been revoked' })
         }
+      } else if (!decoded.id) {
+        if (!isSystemAccountCurrent(decoded)) {
+          clearCookieAllPaths(res, 'authToken')
+          clearCookieAllPaths(res, 'refreshToken')
+          if (decoded.username && typeof db.revokeAllRefreshSessionsForUser === 'function') {
+            await db.revokeAllRefreshSessionsForUser({ userId: null, username: decoded.username })
+          }
+          return res.status(401).json({ error: 'System account is disabled or credentials have changed' })
+        }
       }
 
       const user = {
         id: decoded.id, username: decoded.username,
-        role: decoded.role, tokenVersion: decoded.tokenVersion
+        role: decoded.role, tokenVersion: decoded.tokenVersion,
+        ...(decoded.id ? {} : { systemAccountVersion: decoded.systemAccountVersion })
       }
       const nextRefreshToken = generateRefreshToken(user)
       const rotated = await db.rotateRefreshSession({
@@ -271,7 +283,10 @@ export const createInlineAuthRouter = ({
       res.json({
         success: true,
         csrfToken: createReusableToken(deriveCSRFSecretFromUser(user)),
-        user
+        user: {
+          id: user.id, username: user.username,
+          role: user.role, tokenVersion: user.tokenVersion
+        }
       })
     } catch (error) {
       console.error('Token refresh error:', error)

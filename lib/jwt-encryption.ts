@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import jwt from 'jsonwebtoken'
 import type { Algorithm, JwtPayload, SignOptions, VerifyOptions } from 'jsonwebtoken'
 import config from '../config/env.js'
+import { timingSafeCompare } from './security-helpers.js'
 
 /**
  * Token generation and migration helper.
@@ -114,6 +115,48 @@ function getSigningKey() {
   return { key: config.jwtSecret, algorithm: 'HS256' }
 }
 
+// Bounded 2-slot cache ('admin' / 'editor') so key-stretched scrypt derivation
+// runs once per credential value instead of per request.
+const systemAccountVersionCache = new Map<string, { username: string; password: string; version: string }>()
+
+export function getSystemAccountAuthVersion(username) {
+  if (typeof username !== 'string') return null
+  const account = username === config.admin.username
+    ? { role: 'admin', password: config.admin.password, enabled: !config.disableEnvAdmin }
+    : username === config.editor.username
+      ? { role: 'editor', password: config.editor.password, enabled: !config.disableEnvEditor }
+      : null
+  if (!account) return null
+
+  const passwordStr = String(account.password || '')
+  const cached = systemAccountVersionCache.get(account.role)
+  if (cached && cached.username === username && cached.password === passwordStr) {
+    return { role: account.role, enabled: account.enabled, version: cached.version }
+  }
+
+  // Derive with scrypt (memory-hard KDF) using a secret-bound salt so JWT
+  // claims never expose a fast password hash even if JWT_SECRET is compromised.
+  const salt = crypto.createHmac('sha256', config.jwtSecret)
+    .update(`sys-auth-v1:${username}:${account.role}`)
+    .digest()
+  const version = crypto.scryptSync(passwordStr, salt, 32, { N: 16384, r: 8, p: 1 }).toString('hex')
+  systemAccountVersionCache.set(account.role, { username, password: passwordStr, version })
+  return { role: account.role, enabled: account.enabled, version }
+}
+
+export function isSystemAccountCurrent(user) {
+  if (!user || user.id) return true
+  const account = getSystemAccountAuthVersion(user.username)
+  if (!account) {
+    // Reject any renamed system-account token everywhere, and reject any unknown
+    // id-less token unconditionally in production.
+    return !config.isProduction && !user.systemAccountVersion
+  }
+  if (!account.enabled || user.role !== account.role) return false
+  if (typeof user.systemAccountVersion !== 'string') return false
+  return timingSafeCompare(user.systemAccountVersion, account.version)
+}
+
 /**
  * Generate a short-lived access token.
  * Uses RS256 (asymmetric) when RSA keys are configured, HS256 otherwise.
@@ -130,6 +173,7 @@ export function generateToken(user) {
       email: user.email,
       role: user.role,
       tokenVersion: user.tokenVersion ?? user.token_version ?? 0,
+      ...(user.systemAccountVersion ? { systemAccountVersion: user.systemAccountVersion } : {}),
       type: 'access'
     },
     key,
@@ -157,6 +201,7 @@ export function generateRefreshToken(user) {
       username: user.username,
       role: user.role,
       tokenVersion: user.tokenVersion ?? user.token_version ?? 0,
+      ...(user.systemAccountVersion ? { systemAccountVersion: user.systemAccountVersion } : {}),
       type: 'refresh',
       jti: crypto.randomUUID()
     },

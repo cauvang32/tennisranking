@@ -277,20 +277,17 @@ app.use(helmet({
   },
   crossOriginEmbedderPolicy: false,
   hsts: { maxAge: 63072000, includeSubDomains: true, preload: true },
-  permissionsPolicy: {
-    camera: [], microphone: [], geolocation: [], gyroscope: [],
-    magnetometer: [], usb: [], autoplay: [], payment: [],
-    pictureInPicture: [], accelerometer: [], ambientLightSensor: [],
-    displayCapture: [], documentDomain: [], encryptedMedia: [],
-    executionWhileNotRendered: [], executionWhileOutOfViewport: [],
-    fullscreen: ["'self'"], midi: [], navigationOverride: [],
-    notifications: [], oversizedImages: [], publicKeyCredentialsGet: [],
-    pushMessaging: [], screenWakeLock: [], syncScript: [], syncXhr: [],
-    unsizedMedia: [], webShare: [], xrSpacialTracking: []
-  },
-  referrerPolicy: { policy: "strict-origin-when-cross-origin" },
-  noSniff: true, frameguard: { action: 'deny' }
-} as any))
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  xContentTypeOptions: true,
+  xFrameOptions: { action: 'deny' }
+}))
+app.use((_req, res, next) => {
+  res.setHeader(
+    'Permissions-Policy',
+    'camera=(), microphone=(), geolocation=(), payment=(), usb=(), fullscreen=(self)'
+  )
+  next()
+})
 
 // Path-specific middleware below is keyed by exact path, but a request reaches
 // this app either already stripped (`/api/...`, when the proxy removes the

@@ -82,6 +82,7 @@ let base
 beforeEach(async () => {
   config.disableEnvAdmin = false
   config.disableEnvEditor = false
+  config.admin.username = 'test_admin'
   config.admin.password = 'test_password'
   revokedRefreshSessions.length = 0
   await new Promise<void>(resolve => {
@@ -218,6 +219,23 @@ describe('environment-account refresh revocation', () => {
     expect(accessResponse.status).toBe(401)
     expect(refreshResponse.status).toBe(401)
     expect(revokedRefreshSessions).toContainEqual({ userId: null, username: 'test_admin' })
+  })
+
+  it('rejects system-account tokens when the configured username is renamed', async () => {
+    const { response, refreshCookie, accessCookie } = await loginAsEnvironmentAdmin()
+    expect(response.status).toBe(200)
+
+    config.admin.username = 'renamed_admin'
+    const accessResponse = await fetch(`${base}/test-protected`, {
+      headers: { cookie: accessCookie! }
+    })
+    const refreshResponse = await fetch(`${base}/api/auth/refresh`, {
+      method: 'POST',
+      headers: { cookie: refreshCookie! }
+    })
+
+    expect(accessResponse.status).toBe(401)
+    expect(refreshResponse.status).toBe(401)
   })
 })
 
